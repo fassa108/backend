@@ -287,6 +287,41 @@ class AjoutMembreTests(AccountsBaseTestCase):
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("email", r.data)
 
+    def test_double_clic_ajout_compte_existant(self):
+        from .services import AccountService
+
+        autre = Tenant.objects.create(nom="Organisme Beta")
+        awa = self.creer_membre("awa@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
+        ajouter = AccountService.ajouter_membre_existant
+
+        def premier_clic_deja_enregistre(**kwargs):
+            MembreTenant.objects.create(utilisateur=awa, tenant=self.tenant, role="APPRENANT")
+            return ajouter(**kwargs)
+
+        self.client.force_authenticate(self.admin)
+        with patch("accounts.views.AccountService.ajouter_membre_existant", side_effect=premier_clic_deja_enregistre):
+            r = self.client.post(self.url_membres, {"email": "awa@test.com", "role": "APPRENANT"})
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        # Un message clair au lieu d'une erreur 500
+        self.assertIn("appartient déjà", str(r.data["email"]))
+
+    def test_double_clic_ajout_nouvelle_personne(self):
+        from .services import AccountService
+
+        inviter = AccountService.inviter_utilisateur
+
+        def premier_clic_deja_enregistre(**kwargs):
+            inviter(**kwargs)
+            return inviter(**kwargs)
+
+        self.client.force_authenticate(self.admin)
+        with patch("accounts.views.AccountService.inviter_utilisateur", side_effect=premier_clic_deja_enregistre),                 patch("accounts.services.envoyer_email_activation.delay"):
+            r = self.client.post(self.url_membres, {
+                "email": "moussa@test.com", "nom": "N", "prenom": "P", "role": "APPRENANT",
+            })
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("appartient déjà", str(r.data["email"]))
+
     def test_ajout_utilisateur_existant_autre_organisme_casse_differente(self):
         autre = Tenant.objects.create(nom="Organisme Beta")
         self.creer_membre("awa@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
