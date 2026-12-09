@@ -240,6 +240,24 @@ CELERY_BEAT_SCHEDULE = {
         "task": "notifications.tasks.verifier_alertes",
         "schedule": crontab(hour=7, minute=0),
     },
+    # Traitements IA restés « en cours » parce que le worker s'est arrêté en
+    # route : on les met en échec pour que l'utilisateur puisse relancer.
+    "expirer-reponses-assistant": {
+        "task": "assistant.tasks.expirer_reponses_bloquees",
+        "schedule": crontab(minute="*/10"),
+    },
+    "expirer-analyses": {
+        "task": "activites.tasks.expirer_analyses_bloquees",
+        "schedule": crontab(minute="*/10"),
+    },
+    "expirer-rapports": {
+        "task": "rapports.tasks.expirer_rapports_bloques",
+        "schedule": crontab(minute="*/10"),
+    },
+    "expirer-supports-revision": {
+        "task": "revision.tasks.expirer_supports_bloques",
+        "schedule": crontab(minute="*/10"),
+    },
 }
 
 FRONTEND_URL = os.getenv(

@@ -3,10 +3,14 @@ Tests de l'assistant de l'apprenant.
 
 Couvre : conversations privées et réservées aux apprenants, brief assigné
 seulement, limites (longueur, une réponse à la fois, questions par jour),
-contexte envoyé au service IA (anonymisé), réponse et échec.
+contexte envoyé au service IA (anonymisé), réponse et échec, réponse
+illisible, réponse restée bloquée « en cours ».
 """
 
+from datetime import timedelta
 from unittest.mock import patch
+
+from django.utils import timezone
 
 from rest_framework import status
 
@@ -142,6 +146,28 @@ class ReponseAssistantTests(ActivitesBaseTestCase):
         self.repondre()
         self.assertEqual(self.reponse.statut, "ECHEC")
         self.assertIn("pas disponible", self.reponse.contenu)
+
+    def test_reponse_mal_formee_en_echec(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"texte": "champ inattendu"}
+        self.repondre()
+        self.assertEqual(self.reponse.statut, "ECHEC")
+        self.assertIn("pas disponible", self.reponse.contenu)
+
+    def test_reponse_bloquee_expiree(self, post):
+        from .tasks import expirer_reponses_bloquees
+
+        Message.objects.filter(pk=self.reponse.pk).update(date_creation=timezone.now() - timedelta(hours=1))
+        recente = Message.objects.create(
+            conversation=self.conversation, role=Message.Role.ASSISTANT, statut=Message.Statut.EN_COURS
+        )
+        expirer_reponses_bloquees()
+        self.reponse.refresh_from_db()
+        recente.refresh_from_db()
+        self.assertEqual(self.reponse.statut, "ECHEC")
+        self.assertIn("pas disponible", self.reponse.contenu)
+        # Une réponse encore dans les délais n'est pas touchée
+        self.assertEqual(recente.statut, "EN_COURS")
 
     def test_conversation_sans_brief(self, post):
         post.return_value.status_code = 200

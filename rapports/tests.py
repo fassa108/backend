@@ -3,7 +3,8 @@ Tests des rapports et des exports.
 
 Couvre : chiffres calculés par Django, demande à l'IA pseudonymisée,
 texte rédigé (noms remis, HTML sûr), droits (formateur de la promotion,
-admin, apprenant), cycle brouillon → validé → partagé, PDF, exports Excel.
+admin, apprenant), cycle brouillon → validé → partagé, PDF, exports Excel,
+réponse illisible du service IA, rapport resté bloqué « en cours ».
 """
 
 from datetime import timedelta
@@ -236,6 +237,26 @@ class GenerationTests(RapportsBaseTestCase):
         rapport = self.generer(self.rapport(statut=Rapport.Statut.EN_COURS, contenu=""))
         self.assertEqual(rapport.statut, Rapport.Statut.ECHEC)
         self.assertIn("échoué", rapport.erreur)
+
+    def test_reponse_mal_formee_en_echec(self, post):
+        post.return_value.status_code = 200
+        post.return_value.json.side_effect = ValueError("JSON invalide")
+        rapport = self.generer(self.rapport(statut=Rapport.Statut.EN_COURS, contenu=""))
+        self.assertEqual(rapport.statut, Rapport.Statut.ECHEC)
+        self.assertIn("échoué", rapport.erreur)
+
+    def test_rapport_bloque_expire(self, post):
+        from .tasks import expirer_rapports_bloques
+
+        bloque = self.rapport(statut=Rapport.Statut.EN_COURS, contenu="")
+        Rapport.objects.filter(pk=bloque.pk).update(date_modification=timezone.now() - timedelta(hours=1))
+        recent = self.rapport(statut=Rapport.Statut.EN_COURS, contenu="")
+        expirer_rapports_bloques()
+        bloque.refresh_from_db()
+        recent.refresh_from_db()
+        self.assertEqual(bloque.statut, Rapport.Statut.ECHEC)
+        self.assertIn("échoué", bloque.erreur)
+        self.assertEqual(recent.statut, Rapport.Statut.EN_COURS)
 
 
 class CycleTests(RapportsBaseTestCase):

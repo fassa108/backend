@@ -2,16 +2,23 @@
 Génération des quiz et fiches de révision par le service IA (Celery).
 
 Les fichiers sources sont envoyés au service IA (eduhub_fastapi) avec le
-jeton partagé. Service injoignable : trois nouvelles tentatives, puis
-échec. Les fichiers ajoutés pour l'occasion sont effacés à la fin.
+jeton partagé. Service injoignable : une nouvelle tentative (le service
+IA relance déjà lui-même le LLM), puis échec. Les fichiers ajoutés pour
+l'occasion sont effacés à la fin.
+
+Si le worker s'arrête en pleine génération, le support resterait « en
+cours » indéfiniment. Une tâche planifiée le passe en échec au bout de
+15 minutes.
 """
 
 import logging
+from datetime import timedelta
 
 import requests
 from celery import shared_task
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +26,10 @@ logger = logging.getLogger(__name__)
 # illisible, trop long…) ; les autres sont remplacées par un message général.
 CODES_MESSAGE_UTILE = {413, 415, 422}
 MESSAGE_GENERAL = "La génération a échoué. Supprimez ce brouillon et réessayez plus tard."
+
+# Une génération prend au pire 2 tentatives de 5 minutes. Passé ce délai, on
+# considère que le worker s'est arrêté en route et on la met en échec.
+DELAI_EXPIRATION = timedelta(minutes=15)
 
 
 def _sources(support):
@@ -65,7 +76,7 @@ def _enregistrer(support, resultat):
         support.titre = resultat["titre"][:255]
 
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+@shared_task(bind=True, max_retries=1, default_retry_delay=30)
 def generer_support(self, pk):
     from .models import SupportRevision
 
@@ -126,4 +137,19 @@ def generer_support(self, pk):
         message = detail if reponse.status_code in CODES_MESSAGE_UTILE and isinstance(detail, str) else MESSAGE_GENERAL
         return terminer(SupportRevision.Statut.ECHEC, erreur=message)
 
-    terminer(SupportRevision.Statut.BROUILLON, resultat=reponse.json())
+    try:
+        terminer(SupportRevision.Statut.BROUILLON, resultat=reponse.json())
+    except Exception:
+        # La transaction a annulé ce qui avait déjà été enregistré
+        logger.exception("Réponse illisible du service IA pour le support #%s", pk)
+        terminer(SupportRevision.Statut.ECHEC, erreur=MESSAGE_GENERAL)
+
+
+@shared_task
+def expirer_supports_bloques():
+    """Met en échec les supports restés « en cours » au-delà du délai."""
+    from .models import SupportRevision
+
+    return SupportRevision.objects.filter(
+        statut=SupportRevision.Statut.EN_COURS, date_modification__lt=timezone.now() - DELAI_EXPIRATION
+    ).update(statut=SupportRevision.Statut.ECHEC, erreur=MESSAGE_GENERAL)
