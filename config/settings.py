@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import sys
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -21,20 +22,27 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def liste_env(nom, defaut):
+    """Liste lue dans l'environnement, éléments séparés par des virgules."""
+    return [e.strip() for e in os.getenv(nom, defaut).split(",") if e.strip()]
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-b^_hnv0e+$o7nkgy$ts8+_mbz=pxr4uqes9!i9%nvbo+li%$4e'
+# La clé signe les sessions, les jetons de connexion et les liens de
+# réinitialisation. Elle vient du .env et n'a pas de valeur par défaut : sans
+# elle, Django refuse de démarrer plutôt que de tourner avec une clé connue.
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
+if not SECRET_KEY:
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY manque dans le .env (voir .env.example).")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Désactivé tant que le .env ne dit pas DJANGO_DEBUG=1 : un serveur mal
+# configuré n'affiche jamais le code ni les réglages en cas d'erreur.
+DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"
 
-ALLOWED_HOSTS = [
-    "localhost",
-    "127.0.0.1",
-    "0.0.0.0",
-]
+# Noms de domaine auxquels Django répond, ex. « eduhub.sn,www.eduhub.sn »
+ALLOWED_HOSTS = liste_env("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0")
 
 
 # Application definition
@@ -314,7 +322,5 @@ IA_SERVICE_TOKEN = os.getenv("IA_SERVICE_TOKEN", "")
 # Nom des fichiers téléchargés (PDF, exports) lisible par le front
 CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+# Adresses du frontend autorisées à appeler l'API, ex. « https://app.eduhub.sn »
+CORS_ALLOWED_ORIGINS = liste_env("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
