@@ -40,6 +40,11 @@ def _date(dt):
     return timezone.localtime(dt).strftime("%d/%m/%Y à %H:%M")
 
 
+def cle_rappel(brief_id, type_rappel):
+    """Clé de la notification d'un rappel : un seul rappel de chaque type par brief."""
+    return f"rappel-brief-{brief_id}-{type_rappel.lower()}"
+
+
 def moment_du_rappel(brief):
     return brief.date_debut + SEUIL_RAPPEL * (brief.date_limite - brief.date_debut)
 
@@ -132,7 +137,7 @@ def envoyer_rappels(maintenant=None):
             message,
             f"/activites/{brief.id}",
             tenant=brief.promotion.formation.tenant_id,
-            cle=f"rappel-brief-{brief.id}-{type_rappel.lower()}",
+            cle=cle_rappel(brief.id, type_rappel),
         )
         creees += len(notifies)
         eta = moment_email(maintenant, brief.date_limite, type_rappel)

@@ -4,11 +4,13 @@ Tests du module accounts.
 Couvre :
 - Connexion (message unique, email insensible à la casse, statut des organismes)
 - Normalisation et unicité des emails
-- Activation et réinitialisation (règles de mot de passe, durée du lien)
+- Activation et réinitialisation (règles de mot de passe, durée du lien,
+  sessions révoquées, invitation renvoyée à un compte jamais activé)
 - Gestion des membres (doublon, admin SaaS exclu, dernier admin,
   changement de rôle)
 - Limitation de débit
-- Gabarit des emails (logo, bouton, échappement)
+- Gabarit des emails (logo, bouton, échappement) et nouvel essai quand
+  Brevo refuse un envoi
 """
 
 from datetime import date, timedelta
@@ -204,6 +206,18 @@ class ResetPasswordTests(AccountsBaseTestCase):
         r = self.client.post(self.url_demande, {"email": "inconnu@test.com"})
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         delay.assert_not_called()
+
+    def test_compte_jamais_active_recoit_une_invitation(self, delay):
+        inactif = self.creer_utilisateur("nouveau@test.com", actif=False)
+        # Le patch englobe la capture : l'email part au commit, à la sortie du bloc
+        with patch("accounts.services.envoyer_email_activation.delay") as activation,                 self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(self.url_demande, {"email": "nouveau@test.com"})
+        # Même réponse qu'un compte actif, mais c'est le lien d'activation qui part
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        delay.assert_not_called()
+        activation.assert_called_once()
+        self.assertEqual(activation.call_args.args[0], "nouveau@test.com")
+        self.assertTrue(AccountActivationToken.objects.filter(utilisateur=inactif, utilise=False).exists())
 
     def _lien(self, delay):
         self.client.post(self.url_demande, {"email": "admin@test.com"})
@@ -576,6 +590,21 @@ class GabaritEmailTests(SimpleTestCase):
         envoyer(["a@test.com", "b@test.com"], "Sujet", "Titre", ["Ligne"], "Voir", "https://eduhub.test/x")
         self.assertEqual([m.to for m in mail.outbox], [["a@test.com"], ["b@test.com"]])
         self.assertIn("Voir : https://eduhub.test/x", mail.outbox[0].body)
+
+    def test_envoi_rate_retente_pour_ce_destinataire_seulement(self):
+        with patch("config.emails.envoyer_un", side_effect=[ConnectionError("Brevo"), None]) as envoyer_un,                 patch("notifications.tasks.renvoyer_email.apply_async") as renvoi:
+            envoyer(["a@test.com", "b@test.com"], "Sujet", "Titre", ["Ligne"], "Voir", "https://eduhub.test/x")
+        # b@test.com reçoit son email malgré l'échec de a@test.com
+        self.assertEqual([c.args[0] for c in envoyer_un.call_args_list], ["a@test.com", "b@test.com"])
+        renvoi.assert_called_once()
+        self.assertEqual(renvoi.call_args.args[0][0], "a@test.com")
+
+    def test_renvoi_trois_nouveaux_essais(self):
+        from notifications.tasks import renvoyer_email
+
+        with patch("notifications.tasks.envoyer_un", side_effect=ConnectionError("Brevo")) as envoyer_un:
+            renvoyer_email.apply(args=["a@test.com", "Sujet", "Texte", "<p>Html</p>"])
+        self.assertEqual(envoyer_un.call_count, 4)
 
     def test_activation_avec_lien_de_secours(self):
         envoyer_email_activation("awa@test.com", "https://eduhub.test/activate-account/abc")

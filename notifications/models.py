@@ -43,6 +43,9 @@ class Notification(models.Model):
     lien = models.CharField(max_length=255, blank=True)
     # Anti-doublon des alertes recalculées chaque jour, ex. « rappel-brief-12-J2 »
     cle = models.CharField(max_length=100, blank=True)
+    # Rappels de brief : moment où l'email est parti. Sert à ne pas l'envoyer
+    # deux fois si Celery exécute la même tâche plusieurs fois.
+    email_envoye = models.DateTimeField(null=True, blank=True)
     lue = models.BooleanField(default=False)
     date_lecture = models.DateTimeField(null=True, blank=True)
     date_creation = models.DateTimeField(auto_now_add=True)

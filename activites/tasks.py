@@ -242,11 +242,17 @@ def envoyer_email_rappel(assignation_id, apprenant_id, type_rappel):
     Email de rappel d'un brief, revérifié au moment de l'envoi (il a pu être
     décalé au matin) : rien si l'apprenant a déposé entre-temps, si le brief
     ou la promotion ont changé, ou si l'échéance d'un rappel est passée.
+
+    Un email décalé au matin attend des heures dans Redis, et Celery peut
+    alors exécuter la tâche plusieurs fois. La notification du rappel garde
+    donc la date d'envoi : seule la première exécution envoie l'email.
     """
     from django.utils import timezone
 
+    from notifications.models import Notification
+
     from .models import Assignation
-    from .rappels import RAPPEL, a_relancer, apprenants_a_relancer
+    from .rappels import RAPPEL, a_relancer, apprenants_a_relancer, cle_rappel
 
     assignation = (
         Assignation.objects.select_related("brief__promotion", "apprenant", "groupe")
@@ -260,6 +266,14 @@ def envoyer_email_rappel(assignation_id, apprenant_id, type_rappel):
         return
 
     brief = assignation.brief
+    # Une seule requête : si deux exécutions arrivent en même temps, une seule
+    # trouve le champ encore vide et envoie l'email.
+    premier_envoi = Notification.objects.filter(
+        utilisateur_id=apprenant_id, cle=cle_rappel(brief.id, type_rappel), email_envoye__isnull=True
+    ).update(email_envoye=timezone.now())
+    if not premier_envoi:
+        return
+
     echeance = timezone.localtime(brief.date_limite).strftime("%d/%m/%Y à %H:%M")
     if type_rappel == RAPPEL:
         sujet, titre = f"Rappel : {brief.titre}", "Pensez à déposer votre travail"
