@@ -66,6 +66,14 @@ urlpatterns = [
     ),
 
     path(
+        "tenants/<int:tenant_id>/membres/verifier-email/",
+        MembreTenantViewSet.as_view({
+            "post": "verifier_email",
+        }),
+        name="membres-verifier-email",
+    ),
+
+    path(
         "tenants/<int:tenant_id>/membres/<int:pk>/",
         MembreTenantViewSet.as_view({
             "get": "retrieve",

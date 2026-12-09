@@ -317,26 +317,14 @@ class MembreTenantSerializer(serializers.ModelSerializer):
 
 
 
-class AjouterMembreSerializer(serializers.Serializer):
-    nom = serializers.CharField(
-        max_length=100,
-        required=False
-    )
-    prenom = serializers.CharField(
-        max_length=100,
-        required=False
-    )
-    email = serializers.EmailField(
-        required=True
-    )
-    role = serializers.ChoiceField(
-        choices=MembreTenant.Role.choices
-    )
-    genre = serializers.ChoiceField(
-        choices=Utilisateur.Genre.choices,
-        required=False,
-        allow_blank=True,
-    )
+class VerifierEmailSerializer(serializers.Serializer):
+    """
+    Première étape de l'ajout d'un membre : l'administrateur saisit
+    seulement l'adresse. On refuse ici les adresses qui ne peuvent pas
+    être ajoutées, et on retient le compte existant s'il y en a un.
+    """
+
+    email = serializers.EmailField(required=True)
 
     def validate_email(self, value):
         value = value.strip().lower()
@@ -347,10 +335,8 @@ class AjouterMembreSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
-        email = attrs["email"]
-
         utilisateur_existant = Utilisateur.objects.filter(
-            email__iexact=email
+            email__iexact=attrs["email"]
         ).first()
 
         if utilisateur_existant and MembreTenant.objects.filter(
@@ -370,9 +356,34 @@ class AjouterMembreSerializer(serializers.Serializer):
                 "email": "Une invitation est déjà en attente pour cette adresse."
             })
 
+        attrs["utilisateur_existant"] = utilisateur_existant
+        return attrs
+
+
+class AjouterMembreSerializer(VerifierEmailSerializer):
+    nom = serializers.CharField(
+        max_length=100,
+        required=False
+    )
+    prenom = serializers.CharField(
+        max_length=100,
+        required=False
+    )
+    role = serializers.ChoiceField(
+        choices=MembreTenant.Role.choices
+    )
+    genre = serializers.ChoiceField(
+        choices=Utilisateur.Genre.choices,
+        required=False,
+        allow_blank=True,
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+
         # Si le compte n'existe pas, nom et prénom sont obligatoires
         # (les deux erreurs sont renvoyées ensemble).
-        if not utilisateur_existant:
+        if not attrs["utilisateur_existant"]:
             erreurs = {}
             if not attrs.get("prenom", "").strip():
                 erreurs["prenom"] = "Le prénom est obligatoire pour un nouvel utilisateur."

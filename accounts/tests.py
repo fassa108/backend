@@ -604,6 +604,43 @@ class PromotionsEnCoursTests(AccountsBaseTestCase):
         self.assertEqual(len(r.data["promotions_en_cours"]), 2)
 
 
+class VerificationEmailTests(AccountsBaseTestCase):
+    """Première étape du formulaire d'ajout : l'adresse seule."""
+
+    def verifier(self, email, utilisateur=None):
+        self.client.force_authenticate(utilisateur or self.admin)
+        return self.client.post(f"{self.url_membres}verifier-email/", {"email": email})
+
+    def test_statut_selon_le_compte(self):
+        autre = Tenant.objects.create(nom="Organisme Beta")
+        self.creer_membre("actif@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
+        self.creer_utilisateur("inactif@test.com", actif=False)
+
+        self.assertEqual(self.verifier("inconnu@test.com").data, {"statut": "nouveau"})
+        self.assertEqual(self.verifier("ACTIF@test.com").data, {"statut": "invitation"})
+        self.assertEqual(self.verifier("inactif@test.com").data, {"statut": "activation"})
+
+    def test_adresses_refusees(self):
+        autre = Tenant.objects.create(nom="Organisme Beta")
+        awa = self.creer_membre("awa@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
+        InvitationOrganisme.objects.create(
+            utilisateur=awa, tenant=self.tenant, role="APPRENANT",
+            date_expiration=timezone.now() + timedelta(days=1),
+        )
+        for email, message in [
+            ("formateur@test.com", "appartient déjà"),
+            ("awa@test.com", "déjà en attente"),
+            ("saas@test.com", "ne peut pas être membre"),
+        ]:
+            r = self.verifier(email)
+            self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn(message, str(r.data["email"]))
+
+    def test_reserve_a_l_admin_de_l_organisme(self):
+        r = self.verifier("inconnu@test.com", utilisateur=self.formateur)
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+
 # ─── Invitation d'un compte existant ─────────────────────────────────────────
 
 @patch("accounts.services.envoyer_email_invitation_organisme.delay")

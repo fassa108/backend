@@ -20,6 +20,7 @@ from .serializers import ActivationSerializer, ConnexionResponseSerializer, Dema
 from .serializers import (
     MembreTenantSerializer,
     AjouterMembreSerializer,
+    VerifierEmailSerializer,
     InvitationOrganismeSerializer,
     InvitationPubliqueSerializer,
 )
@@ -336,6 +337,32 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
             },
             status=status.HTTP_201_CREATED
         )
+
+    def verifier_email(self, request, tenant_id):
+        """
+        Première étape de l'ajout : dit au formulaire quoi demander.
+
+        - nouveau    : aucun compte, il faut prénom, nom (et genre) ;
+        - invitation : compte actif, il recevra une invitation à accepter ;
+        - activation : compte jamais activé, il recevra un nouveau lien.
+
+        Les adresses refusées (déjà membre, déjà invitée, admin SaaS)
+        reçoivent la même erreur 400 que lors de l'ajout.
+        """
+        serializer = VerifierEmailSerializer(
+            data=request.data,
+            context={"tenant_id": tenant_id},
+        )
+        serializer.is_valid(raise_exception=True)
+        utilisateur = serializer.validated_data["utilisateur_existant"]
+
+        if utilisateur is None:
+            statut = "nouveau"
+        elif utilisateur.actif:
+            statut = "invitation"
+        else:
+            statut = "activation"
+        return Response({"statut": statut})
 
     def _ajouter(self, tenant, data, admin):
         """
