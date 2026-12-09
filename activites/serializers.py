@@ -497,11 +497,17 @@ class AssignationSerializer(serializers.ModelSerializer):
         if brief.statut == Brief.Statut.ARCHIVE:
             raise serializers.ValidationError({"brief": "Ce brief est archivé."})
 
-        # Au moins une cible : apprenant seul, groupe seul, ou les deux.
+        # Une assignation vise un apprenant ou un groupe, jamais les deux : pour
+        # viser les deux, on crée deux assignations (c'est ce que fait le
+        # frontend). Le reste du code ne sait traiter qu'une cible par ligne.
+        if groupe and apprenant:
+            raise serializers.ValidationError({
+                "detail": "Une assignation vise soit un apprenant, soit un groupe : créez-en une pour chacun.",
+            })
         if not groupe and not apprenant:
             raise serializers.ValidationError({
-                "groupe": "Au moins une cible doit être renseignée : un groupe, un apprenant, ou les deux.",
-                "apprenant": "Au moins une cible doit être renseignée : un groupe, un apprenant, ou les deux.",
+                "groupe": "Choisissez un apprenant ou un groupe.",
+                "apprenant": "Choisissez un apprenant ou un groupe.",
             })
 
         promotion = brief.promotion
@@ -547,8 +553,6 @@ class AssignationSerializer(serializers.ModelSerializer):
                 groupe__membres__apprenant=apprenant,
                 groupe__membres__actif=True,
             ).values_list("groupe__nom", flat=True)
-            if groupe and groupe.membres.filter(apprenant=apprenant, actif=True).exists():
-                groupes_assignes = [groupe.nom, *groupes_assignes]
             if groupes_assignes:
                 raise serializers.ValidationError({
                     "apprenant": (

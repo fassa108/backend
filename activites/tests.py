@@ -738,9 +738,13 @@ class AssignationTests(ActivitesBaseTestCase):
     def test_assignation_groupe(self):
         self.assertEqual(self.assigner(groupe=self.groupe.id).status_code, status.HTTP_201_CREATED)
 
-    def test_assignation_apprenant_et_groupe(self):
+    def test_assignation_apprenant_et_groupe_sur_une_meme_ligne_refusee(self):
         res = self.assigner(apprenant=self.apprenant_b.id, groupe=self.groupe.id)
-        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("soit un apprenant, soit un groupe", str(res.data))
+        # Le brief vise quand même les deux, avec une assignation chacun
+        self.assertEqual(self.assigner(apprenant=self.apprenant_b.id).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.assigner(groupe=self.groupe.id).status_code, status.HTTP_201_CREATED)
 
     def test_membre_d_un_groupe_assigne_non_assignable_individuellement(self):
         self.assigner(groupe=self.groupe.id)
@@ -1006,13 +1010,13 @@ class LivrableTests(ActivitesBaseTestCase):
         self.client.force_authenticate(user=self.apprenant_b)
         self.assertEqual(self.deposer_api(self.assignation).status_code, status.HTTP_400_BAD_REQUEST)
 
-    def test_membre_du_groupe_depose_sur_assignation_apprenant_et_groupe(self):
-        # Audit B5 : l'assignation vise un apprenant ET un groupe
+    def test_base_refuse_une_assignation_a_deux_cibles(self):
+        # Une ligne vise un apprenant ou un groupe, la base le garantit aussi
+        from django.db import IntegrityError, transaction
+
         groupe = Groupe.objects.create(promotion=self.promotion, nom="Groupe B")
-        GroupeMembre.objects.create(groupe=groupe, apprenant=self.apprenant_b)
-        mixte = Assignation.objects.create(brief=self.creer_brief(), apprenant=self.apprenant, groupe=groupe)
-        self.client.force_authenticate(user=self.apprenant_b)
-        self.assertEqual(self.deposer_api(mixte).status_code, status.HTTP_201_CREATED)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Assignation.objects.create(brief=self.creer_brief(), apprenant=self.apprenant, groupe=groupe)
 
     def test_membre_inactif_du_groupe_ne_depose_pas(self):
         groupe = Groupe.objects.create(promotion=self.promotion, nom="Groupe B")

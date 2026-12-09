@@ -308,13 +308,13 @@ class Assignation(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                # Au moins une cible doit être renseignée :
-                # apprenant seul, groupe seul, ou les deux ensemble.
-                # Seul le cas "ni apprenant ni groupe" est interdit.
+                # Une seule cible par ligne : un apprenant ou un groupe.
+                # Un brief qui vise les deux a deux assignations.
                 condition=(
-                    Q(groupe__isnull=False) | Q(apprenant__isnull=False)
+                    Q(groupe__isnull=False, apprenant__isnull=True)
+                    | Q(groupe__isnull=True, apprenant__isnull=False)
                 ),
-                name="assignation_au_moins_une_cible",
+                name="assignation_une_seule_cible",
             ),
             models.UniqueConstraint(
                 fields=["brief", "groupe"],
