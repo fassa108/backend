@@ -5,7 +5,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import MembreTenant
-from pedagogie.models import CompetenceNiveau, FormateurPromotion, GroupeMembre
+from pedagogie.models import CompetenceNiveau, FormateurPromotion, GroupeMembre, Promotion
 
 from .apercus import demander_apercu
 from .notifications import notifier_competences_validees
@@ -66,6 +66,31 @@ def apprenants_de_l_assignation(a):
     if a.apprenant_id:
         return [a.apprenant]
     return [m.apprenant for m in a.groupe.membres.filter(actif=True).select_related("apprenant")]
+
+
+def verifier_competences_libres(promotion, competence_niveaux, brief_id=None):
+    """
+    Dans une promotion, une compétence-niveau n'est visée que par un seul
+    brief. Les autres promotions ne comptent pas : deux cohortes peuvent
+    viser la même compétence.
+    """
+    deja_visees = (
+        Brief.competence_niveaux.through.objects.filter(
+            brief__promotion=promotion,
+            competenceniveau__in=competence_niveaux,
+        )
+        .exclude(brief_id=brief_id)
+        .select_related("brief", "competenceniveau__competence", "competenceniveau__niveau")
+    )
+    if deja_visees:
+        noms = ", ".join(
+            f"{d.competenceniveau.competence.nom} ({d.competenceniveau.niveau.nom}) "
+            f"par « {d.brief.titre} »"
+            for d in deja_visees
+        )
+        raise serializers.ValidationError({
+            "competence_niveaux": f"Déjà visée dans cette promotion : {noms}."
+        })
 
 
 def brief_a_des_livrables(brief):
@@ -342,23 +367,7 @@ class BriefSerializer(serializers.ModelSerializer):
                 })
 
             # Une compétence-niveau n'est visée que par un seul brief de la promotion
-            deja_visees = (
-                Brief.competence_niveaux.through.objects.filter(
-                    brief__promotion=promotion,
-                    competenceniveau__in=competence_niveaux,
-                )
-                .exclude(brief_id=getattr(instance, "pk", None))
-                .select_related("brief", "competenceniveau__competence", "competenceniveau__niveau")
-            )
-            if deja_visees:
-                noms = ", ".join(
-                    f"{d.competenceniveau.competence.nom} ({d.competenceniveau.niveau.nom}) "
-                    f"par « {d.brief.titre} »"
-                    for d in deja_visees
-                )
-                raise serializers.ValidationError({
-                    "competence_niveaux": f"Déjà visée dans cette promotion : {noms}."
-                })
+            verifier_competences_libres(promotion, competence_niveaux, getattr(instance, "pk", None))
 
         ressources = attrs.get("ressources")
         if ressources is not None:
@@ -450,6 +459,29 @@ class BriefSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(erreurs)
 
         return attrs
+
+    # Deux briefs de la même promotion enregistrés au même instant passeraient
+    # tous les deux la vérification de validate. On verrouille donc la
+    # promotion le temps de l'enregistrement et on vérifie à nouveau : le
+    # second attend que le premier soit enregistré, puis il est refusé. Les
+    # autres promotions ne sont pas bloquées.
+    @transaction.atomic
+    def create(self, validated_data):
+        self._reverifier_sous_verrou(validated_data, None)
+        return super().create(validated_data)
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        self._reverifier_sous_verrou(validated_data, instance)
+        return super().update(instance, validated_data)
+
+    def _reverifier_sous_verrou(self, validated_data, instance):
+        competence_niveaux = validated_data.get("competence_niveaux")
+        if not competence_niveaux:
+            return
+        promotion = validated_data.get("promotion") or instance.promotion
+        Promotion.objects.select_for_update().get(pk=promotion.pk)
+        verifier_competences_libres(promotion, competence_niveaux, getattr(instance, "pk", None))
 
 
 # ─── Assignation ──────────────────────────────────────────────────────────────
