@@ -1466,6 +1466,22 @@ class EvaluationTests(ActivitesBaseTestCase):
         self.assertEqual(self.assignation.evaluations.count(), 2)
         self.assertEqual(CompetenceValidee.objects.filter(apprenant=self.apprenant).count(), 2)
 
+    def test_double_clic_une_seule_evaluation(self, email):
+        from .serializers import EvaluationSerializer
+
+        valider = EvaluationSerializer.validate
+
+        def puis_l_autre_clic_enregistre(serializer, attrs):
+            attrs = valider(serializer, attrs)
+            Evaluation.objects.create(assignation=self.assignation, evaluateur=self.formateur)
+            return attrs
+
+        with patch.object(EvaluationSerializer, "validate", puis_l_autre_clic_enregistre):
+            res = self.evaluer()
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("nouveau dépôt", str(res.data["assignation"]))
+        self.assertEqual(self.assignation.evaluations.count(), 1)
+
     def test_reevaluation_seulement_apres_un_nouveau_depot(self, email):
         self.assertEqual(self.evaluer(acquis=(True, False)).status_code, status.HTTP_201_CREATED)
         res = self.evaluer(acquis=(True, True))

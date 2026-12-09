@@ -896,6 +896,8 @@ class EvaluationSerializer(serializers.ModelSerializer):
         # Réévaluation : seulement un nouveau dépôt, et seulement ce qui n'est
         # pas encore acquis (une validation est définitive).
         precedente = assignation.evaluations.first()
+        # Gardée pour create : on y vérifie que personne n'a évalué entre-temps
+        self._precedente_id = precedente.id if precedente else None
         deja_acquises = set()
         if precedente:
             if rendu_valide(assignation):
@@ -941,6 +943,16 @@ class EvaluationSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        # Double clic : deux requêtes passent validate avant que la première
+        # n'enregistre. On verrouille l'assignation, puis on regarde si une
+        # évaluation est arrivée depuis validate ; si oui, la seconde est refusée.
+        assignation = Assignation.objects.select_for_update().get(pk=validated_data["assignation"].pk)
+        derniere = assignation.evaluations.first()
+        if (derniere.id if derniere else None) != self._precedente_id:
+            raise serializers.ValidationError(
+                {"assignation": "Aucun nouveau dépôt depuis la dernière évaluation : rien à réévaluer."}
+            )
+
         lignes = validated_data.pop("competences", [])
         evaluation = Evaluation.objects.create(**validated_data)
         EvaluationCompetence.objects.bulk_create(
