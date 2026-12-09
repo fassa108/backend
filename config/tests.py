@@ -25,6 +25,18 @@ def lancer_django(*commande, **variables):
 
 class ProductionTests(SimpleTestCase):
 
+    def test_reglages_de_securite_complets_sans_le_mode_debug(self):
+        # « check --deploy » liste ce qui manque pour la production : HTTPS,
+        # cookies, HSTS, clé secrète, mode debug… Le moindre avertissement
+        # fait échouer le test, y compris si un réglage est retiré plus tard.
+        resultat = lancer_django(
+            "check", "--deploy", "--tag", "security", "--fail-level", "WARNING",
+            DJANGO_DEBUG="0",
+            DJANGO_SECRET_KEY=secrets.token_urlsafe(50),
+            DJANGO_ALLOWED_HOSTS="eduhub.test",
+        )
+        self.assertEqual(resultat.returncode, 0, resultat.stdout + resultat.stderr)
+
     def test_demarrage_refuse_sans_cle_secrete(self):
         resultat = lancer_django("check", DJANGO_SECRET_KEY="")
         self.assertNotEqual(resultat.returncode, 0)

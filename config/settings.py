@@ -13,6 +13,7 @@ from datetime import timedelta
 import os
 from pathlib import Path
 import sys
+from urllib.parse import quote
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
@@ -167,6 +168,12 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+# Rempli par « collectstatic » à la construction de l'image Docker
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+}
 
 
 # Fichiers déposés (ressources, livrables)
@@ -233,9 +240,13 @@ SPECTACULAR_SETTINGS = {
 AUTH_USER_MODEL = "accounts.Utilisateur"
 
 
-CELERY_BROKER_URL = "redis://redis:6379/0"
+# Redis est protégé par un mot de passe (REDIS_PASSWORD, voir docker-compose.yml).
+# CELERY_BROKER_URL et CELERY_RESULT_BACKEND peuvent aussi être donnés tels quels,
+# pour un Redis hébergé ailleurs.
+_redis = f"redis://:{quote(os.getenv('REDIS_PASSWORD', ''), safe='')}@{os.getenv('REDIS_HOST', 'redis')}:6379"
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", f"{_redis}/0")
 
-CELERY_RESULT_BACKEND = "redis://redis:6379/1"
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", f"{_redis}/1")
 
 # Les emails de rappel de la nuit attendent jusqu'au matin dans le worker.
 # Par défaut, Redis les croit perdus au bout d'une heure et les redistribue ;
@@ -323,4 +334,53 @@ IA_SERVICE_TOKEN = os.getenv("IA_SERVICE_TOKEN", "")
 CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 
 # Adresses du frontend autorisées à appeler l'API, ex. « https://app.eduhub.sn »
-CORS_ALLOWED_ORIGINS = liste_env("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+CORS_ALLOWED_ORIGINS = liste_env("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+
+
+# ─── Production ──────────────────────────────────────────────────────────────
+# Actif seulement sans le mode debug. Le HTTPS est assuré par le serveur placé
+# devant Django (nginx ou la plateforme d'hébergement), qui le signale par
+# l'en-tête X-Forwarded-Proto. Le test « check --deploy » vérifie ces réglages.
+
+if not DEBUG:
+    # Sert le CSS et le JS de /admin/ (en local, runserver s'en charge)
+    MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    # Le navigateur retient de n'utiliser que le HTTPS. On commence court
+    # (1 heure) : une durée longue est difficile à annuler en cas d'erreur.
+    # Une fois le HTTPS vérifié en ligne, passer à 31536000 (un an).
+    SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_HSTS_SECONDS", "3600"))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    # Formulaires de /admin/ envoyés depuis le domaine public
+    CSRF_TRUSTED_ORIGINS = liste_env("DJANGO_CSRF_TRUSTED_ORIGINS", "")
+
+# L'inscription sur la liste « preload » des navigateurs est une démarche
+# volontaire et quasi définitive : on ne la demande pas.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
+
+
+# ─── Logs ────────────────────────────────────────────────────────────────────
+# Tout part sur la sortie standard, au même format : c'est ce que lisent
+# « docker compose logs » et les hébergeurs.
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "simple": {"format": "{asctime} {levelname} {name} : {message}", "style": "{"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "simple"},
+    },
+    "root": {"handlers": ["console"], "level": os.getenv("DJANGO_LOG_LEVEL", "INFO")},
+    "loggers": {
+        # Les requêtes refusées (400, 403, 404) figurent déjà dans le journal
+        # de gunicorn ; ici, on ne garde que les vraies erreurs (500).
+        "django.request": {"level": "ERROR"},
+        # Étapes de génération des PDF, sans intérêt hors débogage
+        "weasyprint": {"level": "WARNING"},
+    },
+}

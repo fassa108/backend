@@ -1,5 +1,15 @@
+# Configuration de production.
+#
+# En local, « docker compose up » lit aussi docker-compose.override.yml, qui
+# repasse en mode développement (runserver, code monté, ports ouverts).
+# Sur un serveur : « docker compose -f docker-compose.yml up -d ».
+#
+# Reste à prévoir au déploiement : un serveur web devant le backend (nginx ou
+# la plateforme d'hébergement) pour le HTTPS et la taille maximale des envois.
+
 services:
 
+  # Aucun port publié : seuls les conteneurs du projet joignent la base.
   db:
     image: postgres:16
 
@@ -8,32 +18,49 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
 
-    ports:
-      - "5433:5432"
-
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
+    restart: unless-stopped
+
+
+  # File des tâches Celery. Protégée par un mot de passe : quiconque la joint
+  # peut faire exécuter des tâches au worker.
   redis:
     image: redis:7
 
-    ports:
-      - "6379:6379"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD manque dans le .env}"]
+
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    restart: unless-stopped
 
 
+  # Gunicorn (commande par défaut de l'image). Le port n'est ouvert que sur
+  # la machine elle-même : le serveur web placé devant s'y connecte.
   backend:
     build:
       context: .
       dockerfile: Dockerfile
 
-    command: uv run python manage.py runserver 0.0.0.0:8000
+    ports:
+      - "127.0.0.1:8000:8000"
 
     volumes:
-      - ./:/app
-
-    ports:
-      - "8000:8000"
+      - media_data:/app/media
 
     env_file:
       - .env
@@ -43,8 +70,12 @@ services:
       RUN_CREATE_SUPERUSER: "1"
 
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
 
 
   celery:
@@ -52,12 +83,11 @@ services:
       context: .
       dockerfile: Dockerfile
 
-    command: uv run celery -A config worker --loglevel=info
+    command: celery -A config worker --loglevel=info
 
+    # Les aperçus et les supports de révision lisent et écrivent les fichiers déposés
     volumes:
-      - ./:/app
-
-    ports: []
+      - media_data:/app/media
 
     env_file:
       - .env
@@ -67,10 +97,14 @@ services:
       RUN_CREATE_SUPERUSER: "0"
 
     depends_on:
-      - db
-      - redis
-      - gotenberg
-      - ia
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gotenberg:
+        condition: service_started
+      ia:
+        condition: service_started
 
     # « apercus » : seul chemin vers Gotenberg ; « ia » : seul chemin vers le service IA
     networks:
@@ -78,19 +112,18 @@ services:
       - apercus
       - ia
 
+    restart: unless-stopped
+
 
   # Planification des tâches (CELERY_BEAT_SCHEDULE) : envoie chaque tâche
   # au worker « celery » à l'heure prévue. Le fichier d'état reste dans le
-  # conteneur (/tmp), pas dans le dépôt monté.
+  # conteneur (/tmp).
   celery-beat:
     build:
       context: .
       dockerfile: Dockerfile
 
-    command: uv run celery -A config beat --loglevel=info --schedule /tmp/celerybeat-schedule
-
-    volumes:
-      - ./:/app
+    command: celery -A config beat --loglevel=info --schedule /tmp/celerybeat-schedule
 
     env_file:
       - .env
@@ -100,7 +133,10 @@ services:
       RUN_CREATE_SUPERUSER: "0"
 
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
 
 
   # Conversion des fichiers Office (docx, pptx) en PDF pour leur aperçu.
@@ -161,3 +197,5 @@ networks:
 
 volumes:
   postgres_data:
+  # Fichiers déposés (ressources, livrables), en production
+  media_data:

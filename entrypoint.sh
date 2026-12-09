@@ -1,13 +1,18 @@
 #!/bin/sh
 set -e
 
+# En production, python vient de l'image. En développement, le code est
+# monté depuis la machine : « uv run python » met d'abord à jour les
+# dépendances (voir docker-compose.override.yml).
+PYTHON="${PYTHON:-python}"
+
 echo "======================================"
 echo "Initialisation de Synapse"
 echo "======================================"
 
 if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
     echo "Application des migrations..."
-    uv run python manage.py migrate --noinput
+    $PYTHON manage.py migrate --noinput
 else
     echo "Migrations ignorées pour ce service."
 fi
@@ -16,7 +21,7 @@ echo "Vérification de l'administrateur SaaS..."
 
 if [ "${RUN_CREATE_SUPERUSER:-0}" = "1" ]; then
 
-    uv run python manage.py shell <<'PY'
+    $PYTHON manage.py shell <<'PY'
 import os
 from django.contrib.auth import get_user_model
 

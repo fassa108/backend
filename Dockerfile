@@ -1,11 +1,13 @@
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-# Version utilisée par uv (sans elle, il prend la plus récente, parfois sans paquets précompilés)
-ENV UV_PYTHON=3.14
+# Dépendances installées hors du dossier du projet : en développement, le code
+# monté depuis la machine ne les masque pas. python, gunicorn et celery en viennent.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
 
 # Bibliothèques système de WeasyPrint (rapports PDF) et polices
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -15,19 +17,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Installation de uv
 RUN pip install --no-cache-dir uv
 
-# Copier les fichiers de gestion des dépendances
+# Dépendances d'abord : cette étape reste en cache tant qu'elles ne changent pas
 COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
 
-# Installer les dépendances du projet
-RUN uv sync --frozen
-
-# Copier le reste du projet
+# Code du projet
 COPY . .
 
-# Copier et rendre exécutable l'entrypoint
+# CSS et JS de /admin/, servis par WhiteNoise. La clé n'est utilisée que pour
+# cette commande ; la vraie vient du .env au démarrage.
+RUN DJANGO_SECRET_KEY=construction-de-l-image python manage.py collectstatic --noinput
+
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# Le service tourne sans les droits d'administrateur du conteneur. Il n'écrit
+# que dans media/ (fichiers déposés), qui lui appartient.
+RUN useradd --create-home --uid 1000 eduhub \
+    && mkdir -p /app/media \
+    && chown eduhub:eduhub /app/media
+USER eduhub
+
 ENTRYPOINT ["/entrypoint.sh"]
 
-CMD ["uv", "run", "python", "manage.py", "runserver", "0.0.0.0:8000"]
+CMD ["gunicorn", "config.wsgi:application"]
