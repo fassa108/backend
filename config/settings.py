@@ -229,6 +229,11 @@ CELERY_BROKER_URL = "redis://redis:6379/0"
 
 CELERY_RESULT_BACKEND = "redis://redis:6379/1"
 
+# Les emails de rappel de la nuit attendent jusqu'au matin dans le worker.
+# Par défaut, Redis les croit perdus au bout d'une heure et les redistribue ;
+# on lui laisse 12 heures, de quoi couvrir une nuit entière.
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 12 * 60 * 60}
+
 # Tâches planifiées (service celery-beat) ; heures dans TIME_ZONE.
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_BEAT_SCHEDULE = {

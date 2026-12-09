@@ -22,6 +22,8 @@ Couvre :
   réponse, auteur seul, masquage par le formateur, lecture seule, emails
 - Analyses d'accompagnement : une seule en cours par apprenant, réponse
   illisible, analyse restée bloquée « en cours »
+- Rappels d'échéance : moment de l'envoi, situation revérifiée, un seul
+  email même si la tâche est exécutée deux fois
 - Multi-tenant : isolation
 """
 
@@ -2559,10 +2561,28 @@ class EmailRappelTests(ActivitesBaseTestCase):
             date_debut=maintenant - timedelta(hours=80), date_limite=maintenant + timedelta(hours=20)
         )
         self.assignation = Assignation.objects.create(brief=self.brief, apprenant=self.apprenant)
+        # Comme en vrai : l'email n'est programmé qu'avec sa notification
+        from .rappels import cle_rappel
+        for type_rappel in ("RAPPEL", "RETARD"):
+            Notification.objects.create(
+                utilisateur=self.apprenant, type=Notification.Type.RAPPEL, titre="Rappel",
+                cle=cle_rappel(self.brief.id, type_rappel),
+            )
 
     def envoyer(self, type_rappel="RAPPEL"):
         from .tasks import envoyer_email_rappel
         envoyer_email_rappel(self.assignation.id, self.apprenant.id, type_rappel)
+
+    def test_tache_executee_deux_fois_un_seul_email(self):
+        self.envoyer()
+        self.envoyer()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIsNotNone(Notification.objects.get(utilisateur=self.apprenant, cle__endswith="-rappel").email_envoye)
+
+    def test_delai_redis_couvre_la_nuit(self):
+        from django.conf import settings
+        # Un email de 22 h part à 7 h : 9 heures d'attente au maximum
+        self.assertGreaterEqual(settings.CELERY_BROKER_TRANSPORT_OPTIONS["visibility_timeout"], 9 * 60 * 60)
 
     def test_email_envoye(self):
         self.envoyer()
