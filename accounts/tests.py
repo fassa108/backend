@@ -228,6 +228,22 @@ class ResetPasswordTests(AccountsBaseTestCase):
         self.admin.refresh_from_db()
         self.assertTrue(self.admin.check_password(nouveau))
 
+    def test_reinitialisation_revoque_les_sessions_ouvertes(self, delay):
+        # Session ouverte avant le reset (ex. : appareil volé)
+        connexion = self.client.post(
+            "/api/accounts/connexion/", {"email": "admin@test.com", "password": MOT_DE_PASSE_SOLIDE}
+        )
+        refresh = connexion.data["refresh"]
+
+        uid, token = self._lien(delay)
+        nouveau = "Nouveau-Passe-2026!"
+        self.client.post(self.url_confirm, {
+            "uid": uid, "token": token, "password": nouveau, "password_confirm": nouveau,
+        })
+
+        r = self.client.post("/api/accounts/refresh/", {"refresh": refresh})
+        self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+
 
 # ─── Gestion des membres ──────────────────────────────────────────────────────
 

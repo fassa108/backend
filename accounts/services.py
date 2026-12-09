@@ -12,6 +12,7 @@ from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes
 from django.utils.encoding import force_str
 from django.conf import settings
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from .models import AccountActivationToken, MembreTenant, Utilisateur
 from .tasks import (
@@ -191,6 +192,10 @@ class AccountService:
 
         utilisateur.set_password(password)
         utilisateur.save(update_fields=["password"])
+
+        # Sessions ouvertes révoquées : un jeton volé ne survit pas au reset
+        for jeton in OutstandingToken.objects.filter(user=utilisateur):
+            BlacklistedToken.objects.get_or_create(token=jeton)
 
         return utilisateur
 
