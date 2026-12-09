@@ -20,6 +20,8 @@ Couvre :
 - Progression : compétences-niveaux validées, briefs validés, visibilité
 - Feedback entre pairs : après son propre dépôt, pas sur son rendu, une
   réponse, auteur seul, masquage par le formateur, lecture seule, emails
+- Analyses d'accompagnement : une seule en cours par apprenant, réponse
+  illisible, analyse restée bloquée « en cours »
 - Multi-tenant : isolation
 """
 
@@ -2409,6 +2411,40 @@ class GenerationAnalyseTests(DecrochageBaseTestCase):
         self.analyse.refresh_from_db()
         self.assertEqual(self.analyse.statut, "ECHEC")
         self.assertIn("échoué", self.analyse.erreur)
+
+    def test_reponse_mal_formee_en_echec(self, post):
+        from .tasks import generer_analyse_accompagnement
+
+        post.return_value.status_code = 200
+        post.return_value.json.side_effect = ValueError("JSON invalide")
+        generer_analyse_accompagnement(self.analyse.pk)
+        self.analyse.refresh_from_db()
+        self.assertEqual(self.analyse.statut, "ECHEC")
+        self.assertIn("échoué", self.analyse.erreur)
+
+    def test_analyse_bloquee_expiree(self, post):
+        from .tasks import expirer_analyses_bloquees
+
+        AnalyseAccompagnement.objects.filter(pk=self.analyse.pk).update(
+            date_modification=timezone.now() - timedelta(hours=1)
+        )
+        recente = AnalyseAccompagnement.objects.create(
+            apprenant=self.apprenant, promotion=self.promotion, demandee_par=self.formateur
+        )
+        expirer_analyses_bloquees()
+        self.analyse.refresh_from_db()
+        recente.refresh_from_db()
+        self.assertEqual(self.analyse.statut, "ECHEC")
+        self.assertIn("échoué", self.analyse.erreur)
+        self.assertEqual(recente.statut, "EN_COURS")
+
+        # L'analyse débloquée, le formateur peut en redemander une
+        self.client.force_authenticate(user=self.formateur)
+        with patch("activites.views.generer_analyse_accompagnement.delay"):
+            res = self.client.post(f"/api/tenants/{self.tenant.id}/analyses-accompagnement/", {
+                "apprenant": self.apprenant_b.id, "promotion": self.promotion.id,
+            }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
 
 
 class ProgressionDecrochageTests(DecrochageBaseTestCase):

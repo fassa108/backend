@@ -6,7 +6,8 @@ Couvre :
   livrables de ses promotions, fichiers ajoutés), 1 à 5 fichiers, un quiz
   par difficulté et deux fiches par module, tâche lancée après validation
 - Tâche Celery : appel du service IA (simulé), enregistrement du quiz ou de
-  la fiche, erreurs, fichiers ajoutés effacés
+  la fiche, erreurs, réponse illisible, une seule nouvelle tentative,
+  support resté bloqué « en cours », fichiers ajoutés effacés
 - Relecture, publication, suppression : créateur seul, brouillon seulement
 - Visibilité : apprenants ayant déposé sur un brief du module, supports
   publiés, sans les bonnes réponses ; isolation des organismes
@@ -302,9 +303,35 @@ class TacheGenerationTests(RevisionBaseTestCase):
     def test_service_injoignable_apres_nouvelles_tentatives(self):
         support = self.support_en_cours()
         post = self.lancer(support, erreur=requests.ConnectionError("injoignable"))
-        self.assertEqual(post.call_count, 4)
+        # Une seule nouvelle tentative : le service IA relance déjà le LLM
+        self.assertEqual(post.call_count, 2)
         self.assertEqual(support.statut, SupportRevision.Statut.ECHEC)
         self.assertEqual(support.erreur, MESSAGE_GENERAL)
+
+    def test_reponse_mal_formee_en_echec(self):
+        support = self.support_en_cours()
+        self.lancer(support, ReponseIA(200, {"titre": "Quiz sans questions"}))
+        self.assertEqual(support.statut, SupportRevision.Statut.ECHEC)
+        self.assertEqual(support.erreur, MESSAGE_GENERAL)
+        self.assertFalse(support.questions.exists())
+        self.assertFalse(support.fichiers_ajoutes.exists())
+
+    def test_support_bloque_expire(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .tasks import expirer_supports_bloques
+
+        bloque = self.support_en_cours()
+        SupportRevision.objects.filter(pk=bloque.pk).update(date_modification=timezone.now() - timedelta(hours=1))
+        recent = self.support_en_cours("FICHE")
+        expirer_supports_bloques()
+        bloque.refresh_from_db()
+        recent.refresh_from_db()
+        self.assertEqual(bloque.statut, SupportRevision.Statut.ECHEC)
+        self.assertEqual(bloque.erreur, MESSAGE_GENERAL)
+        self.assertEqual(recent.statut, SupportRevision.Statut.EN_COURS)
 
     def test_support_supprime_entre_temps(self):
         support = self.support_en_cours()

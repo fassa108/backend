@@ -2,17 +2,27 @@
 Réponse de l'assistant (Celery) : la question et son contexte partent au
 service IA (seul Celery le joint). Service injoignable : deux nouvelles
 tentatives rapprochées, puis échec affiché dans la conversation.
+
+Si le worker s'arrête pendant qu'il prépare une réponse, celle-ci resterait
+« en cours » et l'apprenant ne pourrait plus poser de question. Une tâche
+planifiée la passe donc en échec au bout de 10 minutes.
 """
 
 import logging
+from datetime import timedelta
 
 import requests
 from celery import shared_task
 from django.conf import settings
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
 MESSAGE_ECHEC = "L'assistant n'est pas disponible pour le moment. Réessayez dans quelques instants."
+
+# Une réponse prend au pire 3 tentatives de 2 minutes. Passé ce délai, on
+# considère que le worker s'est arrêté en route et on la met en échec.
+DELAI_EXPIRATION = timedelta(minutes=10)
 
 
 @shared_task(bind=True, max_retries=2, default_retry_delay=5)
@@ -55,4 +65,19 @@ def repondre(self, reponse_id):
         logger.warning("Réponse refusée pour le message #%s : %s %s", reponse_id, resultat.status_code, resultat.text[:300])
         return terminer(Message.Statut.ECHEC, MESSAGE_ECHEC)
 
-    terminer(Message.Statut.PRET, resultat.json()["reponse"])
+    try:
+        contenu = resultat.json()["reponse"]
+    except Exception:
+        logger.exception("Réponse illisible du service IA pour le message #%s", reponse_id)
+        return terminer(Message.Statut.ECHEC, MESSAGE_ECHEC)
+    terminer(Message.Statut.PRET, contenu)
+
+
+@shared_task
+def expirer_reponses_bloquees():
+    """Met en échec les réponses restées « en cours » au-delà du délai."""
+    from .models import Message
+
+    return Message.objects.filter(
+        statut=Message.Statut.EN_COURS, date_creation__lt=timezone.now() - DELAI_EXPIRATION
+    ).update(statut=Message.Statut.ECHEC, contenu=MESSAGE_ECHEC)

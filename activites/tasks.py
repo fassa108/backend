@@ -4,16 +4,21 @@ Tâches de fond des activités (Celery).
 - Emails : un email par destinataire, les adresses des autres ne sont
   jamais visibles.
 - Aperçus : conversion des fichiers Office en PDF par Gotenberg.
+- Analyses d'accompagnement : demandées au service IA. Une analyse restée
+  « en cours » plus de 15 minutes (worker arrêté entre-temps) est passée en
+  échec par une tâche planifiée, pour que le formateur puisse la redemander.
 """
 
 import json
 import logging
+from datetime import timedelta
 
 import requests
 from celery import shared_task
 from django.apps import apps
 from django.conf import settings
 from django.core.files.base import ContentFile
+from django.utils import timezone
 
 from config.emails import envoyer
 
@@ -145,13 +150,18 @@ def generer_apercu(self, modele, pk):
 
 MESSAGE_ECHEC_ANALYSE = "L'analyse a échoué. Réessayez dans quelques minutes."
 
+# Une analyse prend au pire 2 tentatives de 5 minutes. Passé ce délai, on
+# considère que le worker s'est arrêté en route et on la met en échec.
+DELAI_EXPIRATION_ANALYSE = timedelta(minutes=15)
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+
+@shared_task(bind=True, max_retries=1, default_retry_delay=30)
 def generer_analyse_accompagnement(self, pk):
     """
     Envoie la situation de l'apprenant (anonymisée) au service IA, enregistre
     l'analyse et prévient le formateur qui l'a demandée. Service injoignable :
-    trois nouvelles tentatives, puis échec.
+    une nouvelle tentative (le service IA relance déjà lui-même le LLM), puis
+    échec.
     """
     from notifications.models import Notification
     from notifications.services import notifier
@@ -205,7 +215,23 @@ def generer_analyse_accompagnement(self, pk):
         logger.warning("Analyse #%s refusée par le service IA : %s %s", pk, reponse.status_code, reponse.text[:300])
         return terminer(AnalyseAccompagnement.Statut.ECHEC, erreur=MESSAGE_ECHEC_ANALYSE)
 
-    terminer(AnalyseAccompagnement.Statut.PRETE, contenu=reponse.json())
+    try:
+        contenu = reponse.json()
+    except Exception:
+        logger.exception("Réponse illisible du service IA pour l'analyse #%s", pk)
+        return terminer(AnalyseAccompagnement.Statut.ECHEC, erreur=MESSAGE_ECHEC_ANALYSE)
+    terminer(AnalyseAccompagnement.Statut.PRETE, contenu=contenu)
+
+
+@shared_task
+def expirer_analyses_bloquees():
+    """Met en échec les analyses restées « en cours » au-delà du délai."""
+    from .models import AnalyseAccompagnement
+
+    return AnalyseAccompagnement.objects.filter(
+        statut=AnalyseAccompagnement.Statut.EN_COURS,
+        date_modification__lt=timezone.now() - DELAI_EXPIRATION_ANALYSE,
+    ).update(statut=AnalyseAccompagnement.Statut.ECHEC, erreur=MESSAGE_ECHEC_ANALYSE)
 
 
 # ─── Rappels d'échéance (rappels.py) ─────────────────────────────────────────
