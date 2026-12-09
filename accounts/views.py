@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import timedelta
 
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -286,6 +287,30 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
 
         data = serializer.validated_data
 
+        # Double clic sur « Ajouter » : la seconde requête passe la validation
+        # avant que la première n'ait enregistré, puis bute sur l'unicité.
+        # Elle reçoit le même message qu'un ajout en double ordinaire.
+        try:
+            with transaction.atomic():
+                membre, invitation_envoyee = self._ajouter(tenant, data)
+        except (ValueError, IntegrityError):
+            return Response(
+                {"email": ["Cet utilisateur appartient déjà à cet organisme."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # invitation_envoyee : l'interface dit « invitation envoyée »
+        # ou « ajouté à l'organisme ».
+        return Response(
+            {
+                **MembreTenantSerializer(membre).data,
+                "invitation_envoyee": invitation_envoyee,
+            },
+            status=status.HTTP_201_CREATED
+        )
+
+    def _ajouter(self, tenant, data):
+        """Rattache un compte existant, ou invite une nouvelle personne."""
         utilisateur = Utilisateur.objects.filter(
             email__iexact=data["email"]
         ).first()
@@ -320,15 +345,7 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
                 tenant=tenant
             )
 
-        # invitation_envoyee : l'interface dit « invitation envoyée »
-        # ou « ajouté à l'organisme ».
-        return Response(
-            {
-                **MembreTenantSerializer(membre).data,
-                "invitation_envoyee": invitation_envoyee,
-            },
-            status=status.HTTP_201_CREATED
-        )
+        return membre, invitation_envoyee
 
     def get_throttles(self):
         if self.action == "renvoyer_invitation":
