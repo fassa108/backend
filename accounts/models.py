@@ -253,3 +253,65 @@ class AccountActivationToken(models.Model):
 
     def __str__(self):
         return f"Token activation - {self.utilisateur.email}"
+
+
+class InvitationOrganisme(models.Model):
+    """
+    Invitation à rejoindre un organisme, envoyée à quelqu'un qui a déjà
+    un compte EduHub actif.
+
+    Tant qu'elle n'est pas acceptée, la personne n'a aucun accès à
+    l'organisme : le MembreTenant n'est créé qu'à l'acceptation.
+    Accepter, refuser ou annuler supprime l'invitation.
+    """
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.CASCADE,
+        related_name="invitations",
+    )
+
+    utilisateur = models.ForeignKey(
+        "Utilisateur",
+        on_delete=models.CASCADE,
+        related_name="invitations_organisme",
+    )
+
+    role = models.CharField(
+        max_length=20,
+        choices=MembreTenant.Role.choices,
+    )
+
+    # Identifiant du lien envoyé par email. Renouvelé à chaque renvoi,
+    # ce qui rend l'ancien lien inutilisable.
+    token = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+    )
+
+    invite_par = models.ForeignKey(
+        "Utilisateur",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+
+    date_creation = models.DateTimeField(auto_now_add=True)
+
+    date_expiration = models.DateTimeField()
+
+    class Meta:
+        # Une seule invitation en cours par personne et par organisme.
+        constraints = [
+            models.UniqueConstraint(
+                fields=["utilisateur", "tenant"],
+                name="unique_invitation_utilisateur_tenant",
+            )
+        ]
+
+    def est_valide(self):
+        return timezone.now() < self.date_expiration
+
+    def __str__(self):
+        return f"Invitation {self.utilisateur.email} - {self.tenant}"

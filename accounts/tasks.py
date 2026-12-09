@@ -25,6 +25,24 @@ def envoyer_email_reset_password(email, reset_url):
 
 
 @shared_task
+def envoyer_email_invitation_organisme(email, organisme, role, invitation_url):
+    envoyer(
+        [email],
+        sujet=f"Invitation à rejoindre {organisme} sur EduHub",
+        titre="Vous êtes invité à rejoindre un organisme",
+        lignes=[
+            f"L'organisme {organisme} vous invite à le rejoindre sur EduHub en tant que {role.lower()}.",
+            "Vous pouvez accepter ou refuser cette invitation depuis le lien ci-dessous. "
+            "Tant que vous n'avez pas accepté, vous n'avez aucun accès à cet organisme.",
+        ],
+        libelle_bouton="Voir l'invitation",
+        url=invitation_url,
+        note=f"Cette invitation est valable pendant <strong>{settings.DUREE_INVITATION_ORGANISME_JOURS} jours</strong>.",
+        lien_secours=True,
+    )
+
+
+@shared_task
 def envoyer_email_activation(email, activation_url):
     envoyer(
         [email],

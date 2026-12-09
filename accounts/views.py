@@ -20,12 +20,15 @@ from .serializers import ActivationSerializer, ConnexionResponseSerializer, Dema
 from .serializers import (
     MembreTenantSerializer,
     AjouterMembreSerializer,
+    VerifierEmailSerializer,
+    InvitationOrganismeSerializer,
+    InvitationPubliqueSerializer,
 )
 from .services import AccountService
 from .tokens import ActivationTokenService
 from .serializers import ConnexionJWTSerializer
 
-from .models import MembreTenant, Utilisateur
+from .models import InvitationOrganisme, MembreTenant, Utilisateur
 from pedagogie.models import FormateurPromotion, InscriptionPromotion
 from tenants.models import Tenant
 
@@ -39,6 +42,13 @@ class RenvoiInvitationThrottle(SimpleRateThrottle):
 
     def get_cache_key(self, request, view):
         return self.cache_format % {"scope": self.scope, "ident": view.kwargs.get("pk")}
+
+
+class RenvoiInvitationOrganismeThrottle(RenvoiInvitationThrottle):
+    """Même limite, comptée à part : les numéros d'invitation et de membre se recoupent."""
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {"scope": self.scope, "ident": f"invitation-{view.kwargs.get('pk')}"}
 
 
 @extend_schema(request=ActivationSerializer)
@@ -292,11 +302,30 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
         # Elle reçoit le même message qu'un ajout en double ordinaire.
         try:
             with transaction.atomic():
-                membre, invitation_envoyee = self._ajouter(tenant, data)
+                membre, invitation_envoyee = self._ajouter(tenant, data, request.user)
         except (ValueError, IntegrityError):
+            # Un compte actif passe par une invitation : c'est elle qui existe déjà.
+            # (Le rollback a effacé nos propres écritures : on se fie au compte.)
+            deja_invite = Utilisateur.objects.filter(
+                email__iexact=data["email"], actif=True,
+            ).exists()
+            message = (
+                "Une invitation est déjà en attente pour cette adresse."
+                if deja_invite
+                else "Cet utilisateur appartient déjà à cet organisme."
+            )
+            return Response({"email": [message]}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Compte déjà actif : il doit accepter avant d'entrer dans
+        # l'organisme. On ne renvoie que l'adresse et le rôle.
+        if isinstance(membre, InvitationOrganisme):
             return Response(
-                {"email": ["Cet utilisateur appartient déjà à cet organisme."]},
-                status=status.HTTP_400_BAD_REQUEST,
+                {
+                    **InvitationOrganismeSerializer(membre).data,
+                    "en_attente_acceptation": True,
+                    "invitation_envoyee": True,
+                },
+                status=status.HTTP_201_CREATED,
             )
 
         # invitation_envoyee : l'interface dit « invitation envoyée »
@@ -309,11 +338,51 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
             status=status.HTTP_201_CREATED
         )
 
-    def _ajouter(self, tenant, data):
-        """Rattache un compte existant, ou invite une nouvelle personne."""
+    def verifier_email(self, request, tenant_id):
+        """
+        Première étape de l'ajout : dit au formulaire quoi demander.
+
+        - nouveau    : aucun compte, il faut prénom, nom (et genre) ;
+        - invitation : compte actif, il recevra une invitation à accepter ;
+        - activation : compte jamais activé, il recevra un nouveau lien.
+
+        Les adresses refusées (déjà membre, déjà invitée, admin SaaS)
+        reçoivent la même erreur 400 que lors de l'ajout.
+        """
+        serializer = VerifierEmailSerializer(
+            data=request.data,
+            context={"tenant_id": tenant_id},
+        )
+        serializer.is_valid(raise_exception=True)
+        utilisateur = serializer.validated_data["utilisateur_existant"]
+
+        if utilisateur is None:
+            statut = "nouveau"
+        elif utilisateur.actif:
+            statut = "invitation"
+        else:
+            statut = "activation"
+        return Response({"statut": statut})
+
+    def _ajouter(self, tenant, data, admin):
+        """
+        Trois cas :
+        - compte actif : invitation à accepter (renvoie l'InvitationOrganisme) ;
+        - compte jamais activé : rattaché directement, lien d'activation renvoyé ;
+        - aucun compte : création du compte et invitation à l'activer.
+        """
         utilisateur = Utilisateur.objects.filter(
             email__iexact=data["email"]
         ).first()
+
+        if utilisateur and utilisateur.actif:
+            invitation = AccountService.inviter_dans_organisme(
+                utilisateur=utilisateur,
+                tenant=tenant,
+                role=data["role"],
+                invite_par=admin,
+            )
+            return invitation, True
 
         if utilisateur:
             membre = AccountService.ajouter_membre_existant(
@@ -326,9 +395,8 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
                 utilisateur.genre = data["genre"]
                 utilisateur.save(update_fields=["genre"])
             # Compte jamais activé : l'ancien lien a pu expirer.
-            invitation_envoyee = not utilisateur.actif
-            if invitation_envoyee:
-                AccountService.envoyer_invitation(utilisateur)
+            AccountService.envoyer_invitation(utilisateur)
+            invitation_envoyee = True
         else:
             utilisateur, token = AccountService.inviter_utilisateur(
                 nom=data["nom"],
@@ -388,4 +456,93 @@ class MembreTenantViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         serializer.save()
 
-        return Response(serializer.data)
+        return Response(serializer.data)
+
+
+class InvitationOrganismeViewSet(viewsets.GenericViewSet):
+    """
+    Invitations en attente d'un organisme, côté administrateur :
+    les lister, les renvoyer, les annuler.
+    """
+
+    permission_classes = [CanManageMembers]
+    serializer_class = InvitationOrganismeSerializer
+
+    def get_queryset(self):
+        return InvitationOrganisme.objects.filter(
+            tenant_id=self.kwargs.get("tenant_id")
+        ).select_related("utilisateur").order_by("-date_creation")
+
+    def get_throttles(self):
+        if self.action == "renvoyer":
+            return [RenvoiInvitationOrganismeThrottle()]
+        return super().get_throttles()
+
+    def list(self, request, tenant_id):
+        return Response(InvitationOrganismeSerializer(self.get_queryset(), many=True).data)
+
+    def destroy(self, request, tenant_id, pk=None):
+        get_object_or_404(self.get_queryset(), pk=pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def renvoyer(self, request, tenant_id, pk=None):
+        invitation = get_object_or_404(self.get_queryset(), pk=pk)
+        AccountService.renvoyer_invitation_organisme(invitation)
+        return Response(InvitationOrganismeSerializer(invitation).data)
+
+
+class InvitationPubliqueView(APIView):
+    """
+    Page ouverte depuis l'email : la personne voit l'invitation,
+    puis l'accepte ou la refuse. Le lien fait office de preuve,
+    comme pour l'activation du compte.
+    """
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "invitation_organisme"
+
+    def _invitation(self, token, verrouiller=False):
+        """L'invitation valide, ou la réponse d'erreur à renvoyer."""
+        invitations = InvitationOrganisme.objects.select_related("tenant", "utilisateur")
+        if verrouiller:
+            # Deux clics simultanés (accepter puis refuser) : le second attend.
+            invitations = invitations.select_for_update(of=("self",))
+        invitation = invitations.filter(token=token).first()
+
+        if invitation is None:
+            return None, Response(
+                {"detail": "Cette invitation n'existe plus. Elle a peut-être été annulée ou déjà utilisée."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if not invitation.est_valide():
+            return None, Response(
+                {"detail": "Cette invitation a expiré. Demandez à l'organisme de vous la renvoyer."},
+                status=status.HTTP_410_GONE,
+            )
+        return invitation, None
+
+    def get(self, request, token, decision=None):
+        if decision:
+            return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        invitation, erreur = self._invitation(token)
+        if erreur:
+            return erreur
+        return Response(InvitationPubliqueSerializer(invitation).data)
+
+    def post(self, request, token, decision=None):
+        if decision is None:
+            return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
+        with transaction.atomic():
+            invitation, erreur = self._invitation(token, verrouiller=True)
+            if erreur:
+                return erreur
+            organisme = invitation.tenant.nom
+
+            if decision == "accepter":
+                AccountService.accepter_invitation_organisme(invitation)
+                return Response({"detail": f"Vous avez rejoint {organisme}.", "organisme": organisme})
+
+            invitation.delete()
+            return Response({"detail": f"Vous avez refusé l'invitation de {organisme}.", "organisme": organisme})

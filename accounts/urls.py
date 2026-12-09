@@ -8,6 +8,8 @@ from .views import (
     DemandeResetPasswordView,
     ResetPasswordView,
     MembreTenantViewSet,
+    InvitationOrganismeViewSet,
+    InvitationPubliqueView,
 )
 
 
@@ -64,6 +66,14 @@ urlpatterns = [
     ),
 
     path(
+        "tenants/<int:tenant_id>/membres/verifier-email/",
+        MembreTenantViewSet.as_view({
+            "post": "verifier_email",
+        }),
+        name="membres-verifier-email",
+    ),
+
+    path(
         "tenants/<int:tenant_id>/membres/<int:pk>/",
         MembreTenantViewSet.as_view({
             "get": "retrieve",
@@ -79,4 +89,45 @@ urlpatterns = [
         }),
         name="membre-renvoyer-invitation",
     ),
-]
+
+
+    # INVITATIONS À REJOINDRE UN ORGANISME (comptes déjà actifs)
+
+    path(
+        "tenants/<int:tenant_id>/invitations/",
+        InvitationOrganismeViewSet.as_view({"get": "list"}),
+        name="invitations-list",
+    ),
+
+    path(
+        "tenants/<int:tenant_id>/invitations/<int:pk>/",
+        InvitationOrganismeViewSet.as_view({"delete": "destroy"}),
+        name="invitation-detail",
+    ),
+
+    path(
+        "tenants/<int:tenant_id>/invitations/<int:pk>/renvoyer/",
+        InvitationOrganismeViewSet.as_view({"post": "renvoyer"}),
+        name="invitation-renvoyer",
+    ),
+
+    path(
+        "invitations/<uuid:token>/",
+        InvitationPubliqueView.as_view(),
+        name="invitation-publique",
+    ),
+
+    path(
+        "invitations/<uuid:token>/accepter/",
+        InvitationPubliqueView.as_view(),
+        {"decision": "accepter"},
+        name="invitation-accepter",
+    ),
+
+    path(
+        "invitations/<uuid:token>/refuser/",
+        InvitationPubliqueView.as_view(),
+        {"decision": "refuser"},
+        name="invitation-refuser",
+    ),
+]
