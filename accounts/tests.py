@@ -4,7 +4,8 @@ Tests du module accounts.
 Couvre :
 - Connexion (message unique, email insensible à la casse, statut des organismes)
 - Normalisation et unicité des emails
-- Activation et réinitialisation (règles de mot de passe, durée du lien)
+- Activation et réinitialisation (règles de mot de passe, durée du lien,
+  sessions révoquées, invitation renvoyée à un compte jamais activé)
 - Gestion des membres (doublon, admin SaaS exclu, dernier admin,
   changement de rôle)
 - Limitation de débit
@@ -205,6 +206,18 @@ class ResetPasswordTests(AccountsBaseTestCase):
         r = self.client.post(self.url_demande, {"email": "inconnu@test.com"})
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         delay.assert_not_called()
+
+    def test_compte_jamais_active_recoit_une_invitation(self, delay):
+        inactif = self.creer_utilisateur("nouveau@test.com", actif=False)
+        # Le patch englobe la capture : l'email part au commit, à la sortie du bloc
+        with patch("accounts.services.envoyer_email_activation.delay") as activation,                 self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(self.url_demande, {"email": "nouveau@test.com"})
+        # Même réponse qu'un compte actif, mais c'est le lien d'activation qui part
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        delay.assert_not_called()
+        activation.assert_called_once()
+        self.assertEqual(activation.call_args.args[0], "nouveau@test.com")
+        self.assertTrue(AccountActivationToken.objects.filter(utilisateur=inactif, utilise=False).exists())
 
     def _lien(self, delay):
         self.client.post(self.url_demande, {"email": "admin@test.com"})

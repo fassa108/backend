@@ -163,6 +163,13 @@ class AccountService:
         except Utilisateur.DoesNotExist:
             return
 
+        # Compte jamais activé : un nouveau mot de passe ne suffirait pas à se
+        # connecter. On renvoie plutôt l'invitation, qui active le compte. La
+        # réponse de l'API reste la même, que le compte existe ou non.
+        if not utilisateur.actif:
+            AccountService.envoyer_invitation(utilisateur)
+            return
+
         uid = urlsafe_base64_encode(force_bytes(utilisateur.pk))
         token = default_token_generator.make_token(utilisateur)
 
