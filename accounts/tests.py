@@ -29,7 +29,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from config.emails import BLEU, envoyer, mise_en_page
 from pedagogie.models import FormateurPromotion, Formation, InscriptionPromotion, Promotion
 from tenants.models import Tenant
-from .models import AccountActivationToken, MembreTenant, Utilisateur
+from .models import AccountActivationToken, InvitationOrganisme, MembreTenant, Utilisateur
 from .tasks import envoyer_email_activation
 
 
@@ -290,8 +290,8 @@ class AjoutMembreTests(AccountsBaseTestCase):
     def test_double_clic_ajout_compte_existant(self):
         from .services import AccountService
 
-        autre = Tenant.objects.create(nom="Organisme Beta")
-        awa = self.creer_membre("awa@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
+        # Compte jamais activé : il est rattaché directement (pas d'invitation à accepter).
+        awa = self.creer_utilisateur("awa@test.com", actif=False)
         ajouter = AccountService.ajouter_membre_existant
 
         def premier_clic_deja_enregistre(**kwargs):
@@ -299,7 +299,7 @@ class AjoutMembreTests(AccountsBaseTestCase):
             return ajouter(**kwargs)
 
         self.client.force_authenticate(self.admin)
-        with patch("accounts.views.AccountService.ajouter_membre_existant", side_effect=premier_clic_deja_enregistre):
+        with patch("accounts.views.AccountService.ajouter_membre_existant", side_effect=premier_clic_deja_enregistre),                 patch("accounts.services.envoyer_email_activation.delay"):
             r = self.client.post(self.url_membres, {"email": "awa@test.com", "role": "APPRENANT"})
         self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
         # Un message clair au lieu d'une erreur 500
@@ -355,8 +355,9 @@ class AjoutMembreTests(AccountsBaseTestCase):
         self.assertIn("email", r.data)
         self.assertFalse(MembreTenant.objects.filter(utilisateur=self.admin_saas).exists())
 
+    @patch("accounts.services.envoyer_email_invitation_organisme.delay")
     @patch("accounts.services.envoyer_email_activation.delay")
-    def test_invitation_envoyee_selon_le_compte(self, delay):
+    def test_invitation_envoyee_selon_le_compte(self, delay, _):
         autre = Tenant.objects.create(nom="Organisme Beta")
         self.creer_membre("actif@test.com", MembreTenant.Role.APPRENANT, tenant=autre)
         inactif = self.creer_utilisateur("inactif@test.com", actif=False)
@@ -371,7 +372,9 @@ class AjoutMembreTests(AccountsBaseTestCase):
             jamais_active = self.client.post(self.url_membres, {"email": "inactif@test.com", "role": "FORMATEUR"})
 
         self.assertTrue(nouveau.data["invitation_envoyee"])
-        self.assertFalse(existant.data["invitation_envoyee"])
+        # Compte actif : invitation à accepter, pas d'accès direct
+        self.assertTrue(existant.data["en_attente_acceptation"])
+        self.assertFalse(MembreTenant.objects.filter(utilisateur__email="actif@test.com", tenant=self.tenant).exists())
         self.assertTrue(jamais_active.data["invitation_envoyee"])
         self.assertEqual(
             [c.args[0] for c in delay.call_args_list], ["nouveau@test.com", "inactif@test.com"],
@@ -599,6 +602,182 @@ class PromotionsEnCoursTests(AccountsBaseTestCase):
         self.assertEqual(r.status_code, status.HTTP_200_OK)
         self.assertFalse(r.data["actif"])
         self.assertEqual(len(r.data["promotions_en_cours"]), 2)
+
+
+# ─── Invitation d'un compte existant ─────────────────────────────────────────
+
+@patch("accounts.services.envoyer_email_invitation_organisme.delay")
+class InvitationOrganismeTests(AccountsBaseTestCase):
+    """
+    Une personne qui a déjà un compte actif ailleurs ne rejoint
+    l'organisme qu'après avoir accepté l'invitation reçue par email.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.autre = Tenant.objects.create(nom="Organisme Beta")
+        self.awa = self.creer_membre("awa@test.com", MembreTenant.Role.APPRENANT, tenant=self.autre)
+        self.url_invitations = f"/api/accounts/tenants/{self.tenant.id}/invitations/"
+
+    def inviter(self, email="awa@test.com", role="FORMATEUR"):
+        self.client.force_authenticate(self.admin)
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(self.url_membres, {"email": email, "role": role})
+        self.client.force_authenticate(None)
+        return r
+
+    def lien(self, suffixe=""):
+        invitation = InvitationOrganisme.objects.get(utilisateur=self.awa, tenant=self.tenant)
+        return f"/api/accounts/invitations/{invitation.token}/{suffixe}"
+
+    def test_ajout_cree_une_invitation_sans_acces(self, delay):
+        r = self.inviter()
+
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(r.data["en_attente_acceptation"])
+        # L'admin ne voit que l'adresse, pas le nom
+        self.assertEqual(r.data["email"], "awa@test.com")
+        self.assertNotIn("utilisateur_nom", r.data)
+        self.assertFalse(MembreTenant.objects.filter(utilisateur=self.awa, tenant=self.tenant).exists())
+
+        invitation = InvitationOrganisme.objects.get(utilisateur=self.awa)
+        self.assertEqual(invitation.invite_par, self.admin)
+        email, organisme, role, url = delay.call_args.args
+        self.assertEqual((email, organisme, role), ("awa@test.com", "Organisme Alpha", "Formateur"))
+        self.assertTrue(url.endswith(f"/invitations/{invitation.token}"))
+
+    def test_invite_n_a_aucun_acces_avant_d_accepter(self, _):
+        self.inviter()
+        self.client.force_authenticate(self.awa)
+        r = self.client.get(f"/api/tenants/{self.tenant.id}/formations/")
+        self.assertEqual(r.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(None)
+        r = self.client.post("/api/accounts/connexion/", {"email": "awa@test.com", "password": MOT_DE_PASSE_SOLIDE})
+        self.assertEqual([t["id"] for t in r.data["tenants"]], [self.autre.id])
+
+    def test_accepter_donne_acces_avec_le_role_choisi(self, _):
+        self.inviter(role="FORMATEUR")
+
+        r = self.client.get(self.lien())
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(r.data["organisme"], "Organisme Alpha")
+        self.assertEqual(r.data["role_libelle"], "Formateur")
+
+        r = self.client.post(self.lien("accepter/"))
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.membre(self.awa).role, "FORMATEUR")
+        self.assertFalse(InvitationOrganisme.objects.exists())
+
+    def test_refuser_ne_donne_aucun_acces(self, _):
+        self.inviter()
+        lien = self.lien("refuser/")
+
+        r = self.client.post(lien)
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertFalse(MembreTenant.objects.filter(utilisateur=self.awa, tenant=self.tenant).exists())
+        self.assertFalse(InvitationOrganisme.objects.exists())
+
+        # Le lien ne sert plus, même pour accepter ensuite
+        r = self.client.post(lien.replace("refuser/", "accepter/"))
+        self.assertEqual(r.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_invitation_expiree_inutilisable(self, _):
+        self.inviter()
+        InvitationOrganisme.objects.update(date_expiration=timezone.now() - timedelta(minutes=1))
+
+        self.assertEqual(self.client.get(self.lien()).status_code, status.HTTP_410_GONE)
+        self.assertEqual(self.client.post(self.lien("accepter/")).status_code, status.HTTP_410_GONE)
+        self.assertFalse(MembreTenant.objects.filter(utilisateur=self.awa, tenant=self.tenant).exists())
+
+    def test_validite_de_sept_jours(self, _):
+        self.inviter()
+        invitation = InvitationOrganisme.objects.get()
+        duree = invitation.date_expiration - invitation.date_creation
+        self.assertAlmostEqual(duree.total_seconds(), timedelta(days=7).total_seconds(), delta=60)
+
+    def test_deuxieme_ajout_refuse_tant_que_l_invitation_court(self, delay):
+        self.inviter()
+        r = self.inviter()
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("déjà en attente", str(r.data["email"]))
+        self.assertEqual(delay.call_count, 1)
+
+    def test_invitation_expiree_remplacee_par_un_nouvel_ajout(self, _):
+        self.inviter()
+        InvitationOrganisme.objects.update(date_expiration=timezone.now() - timedelta(minutes=1))
+        ancien = self.lien()
+
+        r = self.inviter(role="APPRENANT")
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(InvitationOrganisme.objects.get().role, "APPRENANT")
+        self.assertNotEqual(self.lien(), ancien)
+
+    def test_double_clic_sur_ajouter(self, _):
+        from .services import AccountService
+
+        inviter = AccountService.inviter_dans_organisme
+
+        def premier_clic_deja_enregistre(**kwargs):
+            inviter(**kwargs)
+            return inviter(**kwargs)
+
+        self.client.force_authenticate(self.admin)
+        with patch("accounts.views.AccountService.inviter_dans_organisme", side_effect=premier_clic_deja_enregistre):
+            r = self.client.post(self.url_membres, {"email": "awa@test.com", "role": "APPRENANT"})
+        self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("déjà en attente", str(r.data["email"]))
+
+    def test_admin_liste_renvoie_et_annule(self, delay):
+        self.inviter()
+        ancien = self.lien()
+        self.client.force_authenticate(self.admin)
+
+        r = self.client.get(self.url_invitations)
+        self.assertEqual([i["email"] for i in r.data], ["awa@test.com"])
+        self.assertFalse(r.data[0]["expiree"])
+        pk = r.data[0]["id"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            r = self.client.post(f"{self.url_invitations}{pk}/renvoyer/")
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(delay.call_count, 2)
+        # L'ancien lien ne marche plus
+        self.assertEqual(self.client.get(ancien).status_code, status.HTTP_404_NOT_FOUND)
+
+        r = self.client.delete(f"{self.url_invitations}{pk}/")
+        self.assertEqual(r.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(InvitationOrganisme.objects.exists())
+
+    def test_seul_l_admin_de_l_organisme_gere_les_invitations(self, _):
+        self.inviter()
+        pk = InvitationOrganisme.objects.get().pk
+        admin_beta = self.creer_membre("admin-beta@test.com", MembreTenant.Role.ADMINISTRATEUR, tenant=self.autre)
+
+        for utilisateur in (self.formateur, admin_beta):
+            self.client.force_authenticate(utilisateur)
+            self.assertEqual(self.client.get(self.url_invitations).status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(self.client.delete(f"{self.url_invitations}{pk}/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(InvitationOrganisme.objects.exists())
+
+    def test_accepter_si_deja_membre_entre_temps(self, _):
+        self.inviter()
+        MembreTenant.objects.create(utilisateur=self.awa, tenant=self.tenant, role="APPRENANT")
+
+        r = self.client.post(self.lien("accepter/"))
+        self.assertEqual(r.status_code, status.HTTP_200_OK)
+        self.assertEqual(MembreTenant.objects.filter(utilisateur=self.awa, tenant=self.tenant).count(), 1)
+        self.assertFalse(InvitationOrganisme.objects.exists())
+
+    def test_compte_jamais_active_reste_rattache_directement(self, delay):
+        inactif = self.creer_utilisateur("inactif@test.com", actif=False)
+        self.client.force_authenticate(self.admin)
+        with patch("accounts.services.envoyer_email_activation.delay"):
+            r = self.client.post(self.url_membres, {"email": "inactif@test.com", "role": "APPRENANT"})
+        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("en_attente_acceptation", r.data)
+        self.assertTrue(MembreTenant.objects.filter(utilisateur=inactif, tenant=self.tenant).exists())
+        delay.assert_not_called()
 
 
 # ─── Gabarit des emails ──────────────────────────────────────────────────────

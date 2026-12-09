@@ -145,6 +145,9 @@ PASSWORD_RESET_TIMEOUT = 2 * 60 * 60
 # il est souvent ouvert plusieurs jours après l'envoi.
 DUREE_LIEN_ACTIVATION_HEURES = 72
 
+# Invitation d'un compte existant à rejoindre un autre organisme.
+DUREE_INVITATION_ORGANISME_JOURS = 7
+
 # Tests : hachage rapide (PBKDF2 ralentit fortement la suite).
 if "test" in sys.argv:
     PASSWORD_HASHERS = [
@@ -227,6 +230,8 @@ REST_FRAMEWORK = {
         # Retour de PayDunya : la page relit l'état tant qu'il est en attente
         "confirmation_paiement": "60/hour",
         "renvoi_invitation": "5/hour",
+        # Page publique d'une invitation à rejoindre un organisme
+        "invitation_organisme": "30/hour",
     },
 }
 

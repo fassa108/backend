@@ -1,3 +1,4 @@
+import uuid
 from datetime import timedelta
 
 from django.contrib.auth.password_validation import validate_password
@@ -14,10 +15,13 @@ from django.utils.encoding import force_str
 from django.conf import settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
-from .models import AccountActivationToken, MembreTenant, Utilisateur
+from django.db import IntegrityError
+
+from .models import AccountActivationToken, InvitationOrganisme, MembreTenant, Utilisateur
 from .tasks import (
     envoyer_email_reset_password,
     envoyer_email_activation,
+    envoyer_email_invitation_organisme,
 )
 
 
@@ -229,4 +233,80 @@ class AccountService:
             utilisateur=utilisateur,
             tenant=tenant,
             role=role
+        )
+
+
+    @staticmethod
+    @transaction.atomic
+    def inviter_dans_organisme(*, utilisateur, tenant, role, invite_par):
+        """
+        Invite un compte déjà actif à rejoindre l'organisme.
+
+        Aucun accès n'est donné ici : la personne doit d'abord accepter.
+        Une invitation expirée pour le même organisme est remplacée.
+        """
+        InvitationOrganisme.objects.filter(
+            utilisateur=utilisateur,
+            tenant=tenant,
+            date_expiration__lte=timezone.now(),
+        ).delete()
+
+        invitation = InvitationOrganisme.objects.create(
+            utilisateur=utilisateur,
+            tenant=tenant,
+            role=role,
+            invite_par=invite_par,
+            date_expiration=AccountService._expiration_invitation(),
+        )
+        AccountService._envoyer_invitation_organisme(invitation)
+        return invitation
+
+
+    @staticmethod
+    @transaction.atomic
+    def renvoyer_invitation_organisme(invitation):
+        """Nouveau lien et nouveau délai ; l'ancien lien ne marche plus."""
+        invitation.token = uuid.uuid4()
+        invitation.date_expiration = AccountService._expiration_invitation()
+        invitation.save(update_fields=["token", "date_expiration"])
+        AccountService._envoyer_invitation_organisme(invitation)
+        return invitation
+
+
+    @staticmethod
+    @transaction.atomic
+    def accepter_invitation_organisme(invitation):
+        """
+        Crée l'appartenance à l'organisme puis supprime l'invitation.
+        Si la personne en est déjà membre entre-temps, rien n'est créé.
+        """
+        try:
+            with transaction.atomic():
+                membre = MembreTenant.objects.create(
+                    utilisateur=invitation.utilisateur,
+                    tenant=invitation.tenant,
+                    role=invitation.role,
+                )
+        except IntegrityError:
+            membre = MembreTenant.objects.get(
+                utilisateur=invitation.utilisateur,
+                tenant=invitation.tenant,
+            )
+        invitation.delete()
+        return membre
+
+
+    @staticmethod
+    def _expiration_invitation():
+        return timezone.now() + timedelta(days=settings.DUREE_INVITATION_ORGANISME_JOURS)
+
+
+    @staticmethod
+    def _envoyer_invitation_organisme(invitation):
+        url = f"{settings.FRONTEND_URL}/invitations/{invitation.token}"
+        email = invitation.utilisateur.email
+        organisme = invitation.tenant.nom
+        role = invitation.get_role_display()
+        transaction.on_commit(
+            lambda: envoyer_email_invitation_organisme.delay(email, organisme, role, url)
         )

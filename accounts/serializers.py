@@ -3,7 +3,9 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from pedagogie.models import FormateurPromotion, InscriptionPromotion
 
-from .models import Utilisateur, MembreTenant
+from django.utils import timezone
+
+from .models import InvitationOrganisme, Utilisateur, MembreTenant
 
 class UtilisateurSerializer(serializers.ModelSerializer):
     """
@@ -359,6 +361,15 @@ class AjouterMembreSerializer(serializers.Serializer):
                 "email": "Cet utilisateur appartient déjà à cet organisme."
             })
 
+        if utilisateur_existant and InvitationOrganisme.objects.filter(
+            utilisateur=utilisateur_existant,
+            tenant_id=self.context["tenant_id"],
+            date_expiration__gt=timezone.now(),
+        ).exists():
+            raise serializers.ValidationError({
+                "email": "Une invitation est déjà en attente pour cette adresse."
+            })
+
         # Si le compte n'existe pas, nom et prénom sont obligatoires
         # (les deux erreurs sont renvoyées ensemble).
         if not utilisateur_existant:
@@ -371,3 +382,34 @@ class AjouterMembreSerializer(serializers.Serializer):
                 raise serializers.ValidationError(erreurs)
 
         return attrs
+
+
+class InvitationOrganismeSerializer(serializers.ModelSerializer):
+    """
+    Vue de l'administrateur : seulement l'adresse et le rôle.
+    Le nom de la personne n'apparaît qu'une fois l'invitation acceptée.
+    """
+
+    email = serializers.EmailField(source="utilisateur.email", read_only=True)
+    expiree = serializers.SerializerMethodField()
+
+    class Meta:
+        model = InvitationOrganisme
+        fields = ["id", "email", "role", "date_creation", "date_expiration", "expiree"]
+        read_only_fields = fields
+
+    def get_expiree(self, invitation):
+        return not invitation.est_valide()
+
+
+class InvitationPubliqueSerializer(serializers.ModelSerializer):
+    """Ce que voit la personne invitée en ouvrant le lien de l'email."""
+
+    organisme = serializers.CharField(source="tenant.nom", read_only=True)
+    email = serializers.EmailField(source="utilisateur.email", read_only=True)
+    role_libelle = serializers.CharField(source="get_role_display", read_only=True)
+
+    class Meta:
+        model = InvitationOrganisme
+        fields = ["organisme", "email", "role", "role_libelle", "date_expiration"]
+        read_only_fields = fields
