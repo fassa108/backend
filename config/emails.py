@@ -4,12 +4,19 @@ lien de secours et pied de page. Les textes sont échappés.
 
 Le logo est une image hébergée (EMAIL_LOGO_URL) : les messageries
 bloquent les images intégrées au message.
+
+Quand Brevo refuse ou ne répond pas, l'email n'est pas perdu : il est
+renvoyé un peu plus tard, à ce destinataire seulement, pour que les autres
+ne le reçoivent pas deux fois.
 """
 
+import logging
 from html import escape
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
+
+logger = logging.getLogger(__name__)
 
 BLEU = "#0769DF"
 
@@ -59,16 +66,30 @@ def mise_en_page(titre, lignes, libelle_bouton, url, note="", lien_secours=False
     """
 
 
+def envoyer_un(email, sujet, texte, html):
+    message = EmailMultiAlternatives(
+        subject=sujet,
+        body=texte,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[email],
+    )
+    message.attach_alternative(html, "text/html")
+    message.send()
+
+
 def envoyer(destinataires, sujet, titre, lignes, libelle_bouton, url, note="", lien_secours=False):
-    """Un email par destinataire : les adresses des autres ne sont jamais visibles."""
+    """
+    Un email par destinataire : les adresses des autres ne sont jamais visibles.
+    Si un envoi échoue, on passe quand même aux suivants, et celui-là est
+    confié à la tâche renvoyer_email qui réessaie plus tard.
+    """
+    from notifications.tasks import renvoyer_email
+
     html = mise_en_page(titre, lignes, libelle_bouton, url, note, lien_secours)
     texte = "\n\n".join([titre, *lignes, f"{libelle_bouton} : {url}"])
     for email in destinataires:
-        message = EmailMultiAlternatives(
-            subject=sujet,
-            body=texte,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            to=[email],
-        )
-        message.attach_alternative(html, "text/html")
-        message.send()
+        try:
+            envoyer_un(email, sujet, texte, html)
+        except Exception as erreur:
+            logger.warning("Email « %s » non envoyé à %s, nouvel essai dans une minute : %s", sujet, email, erreur)
+            renvoyer_email.apply_async((email, sujet, texte, html), countdown=60)
