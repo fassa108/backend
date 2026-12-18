@@ -213,8 +213,9 @@ class RapportViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def pdf(self, request, tenant_id=None, pk=None):
         rapport = self.get_object()
-        if rapport.statut not in (Rapport.Statut.BROUILLON, Rapport.Statut.VALIDE):
-            raise ValidationError({"detail": "Le rapport n'est pas encore prêt."})
+        # Le PDF sort de la plateforme : seul un rapport relu et validé s'exporte
+        if rapport.statut != Rapport.Statut.VALIDE:
+            raise ValidationError({"detail": "Le rapport doit être validé avant l'export."})
         return _fichier(pdf_du_rapport(rapport), "application/pdf", nom_du_fichier(rapport))
 
 
