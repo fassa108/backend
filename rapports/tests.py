@@ -314,15 +314,18 @@ class CycleTests(RapportsBaseTestCase):
         generer.assert_called_once_with(rapport.id)
 
     def test_pdf(self):
-        rapport = self.rapport(contenu="## Synthèse\n**Bien**")
+        rapport = self.rapport(statut=Rapport.Statut.VALIDE, contenu="## Synthèse\n**Bien**")
         res = self.client.get(self.url(rapport, "pdf"))
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res["Content-Type"], "application/pdf")
         self.assertIn('filename="rapport-promotion-promo-2026.pdf"', res["Content-Disposition"])
         self.assertTrue(res.content.startswith(b"%PDF"))
 
-        en_cours = self.rapport(statut=Rapport.Statut.EN_COURS)
-        self.assertEqual(self.client.get(self.url(en_cours, "pdf")).status_code, status.HTTP_400_BAD_REQUEST)
+        for statut in (Rapport.Statut.BROUILLON, Rapport.Statut.EN_COURS, Rapport.Statut.ECHEC):
+            autre = self.rapport(statut=statut)
+            res = self.client.get(self.url(autre, "pdf"))
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST, statut)
+            self.assertEqual(res.data["detail"], "Le rapport doit être validé avant l'export.")
 
 
 class ExportsTests(RapportsBaseTestCase):
