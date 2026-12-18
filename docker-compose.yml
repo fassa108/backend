@@ -186,6 +186,23 @@ services:
     restart: unless-stopped
 
 
+  # Application web (dépôt voisin synapse_frontend) : build Vite servi par nginx.
+  # Port 5173, celui qu'attendent déjà CORS_ALLOWED_ORIGINS et FRONTEND_URL.
+  # VITE_API_URL est l'adresse de l'API vue par le navigateur ; elle est figée
+  # au build : après l'avoir changée, « docker compose up -d --build frontend ».
+  frontend:
+    build:
+      context: ../synapse_frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/}
+
+    ports:
+      - "127.0.0.1:5173:80"
+
+    restart: unless-stopped
+
+
 networks:
   default:
   apercus:

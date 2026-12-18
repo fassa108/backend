@@ -37,6 +37,14 @@ services:
       - ./:/app
       - ./media:/app/media
 
+  # Build de l'application servi par nginx, sans rechargement à chaud.
+  # Pour modifier le front : « docker compose stop frontend » puis
+  # « npm run dev » dans synapse_frontend (même port 5173).
+  frontend:
+    restart: "no"
+    ports: !override
+      - "5173:80"
+
   celery:
     <<: *dev
     command: uv run celery -A config worker --loglevel=info

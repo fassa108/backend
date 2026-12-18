@@ -77,7 +77,7 @@ synapse/
    - Swagger : http://localhost:8000/api/docs/
    - Administration Django : http://localhost:8000/admin/, avec le compte de l'administrateur SaaS
 
-Le frontend se lance à part, voir le README de `synapse_frontend`.
+L'interface est servie par le conteneur `frontend` sur http://localhost:5173. Elle est construite à partir du dépôt voisin `synapse_frontend`, qui doit donc se trouver à côté de ce dossier. Pour la modifier avec rechargement à chaud, voir le README de `synapse_frontend`.
 
 ## Commandes courantes
 
