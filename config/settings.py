@@ -233,6 +233,11 @@ REST_FRAMEWORK = {
         # Page publique d'une invitation à rejoindre un organisme
         "invitation_organisme": "30/hour",
     },
+    # Ces limites comptent les requêtes par adresse IP. Le visiteur peut écrire
+    # ce qu'il veut dans l'en-tête X-Forwarded-For ; seule la fin, ajoutée par
+    # nos propres serveurs, est fiable. Ce nombre dit combien de serveurs web se
+    # suivent devant Django : 1 pour un seul nginx.
+    "NUM_PROXIES": int(os.getenv("DJANGO_NUM_PROXIES", "1")),
 }
 
 SPECTACULAR_SETTINGS = {
@@ -252,6 +257,19 @@ _redis = f"redis://:{quote(os.getenv('REDIS_PASSWORD', ''), safe='')}@{os.getenv
 CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", f"{_redis}/0")
 
 CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", f"{_redis}/1")
+
+# Compteurs de limitation de débit, communs à tous les processus de gunicorn :
+# en mémoire, chacun compterait de son côté et la limite serait multipliée.
+# Les tests gardent un cache en mémoire, sans dépendre de Redis.
+if "test" in sys.argv:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": os.getenv("CACHE_URL", f"{_redis}/2"),
+        }
+    }
 
 # Les emails de rappel de la nuit attendent jusqu'au matin dans le worker.
 # Par défaut, Redis les croit perdus au bout d'une heure et les redistribue ;

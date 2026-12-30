@@ -119,6 +119,28 @@ class ConnexionTests(AccountsBaseTestCase):
         r = self.client.post(self.url, {"email": "admin@test.com", "password": "faux"})
         self.assertEqual(r.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
+    def essayer_depuis(self, x_forwarded_for):
+        return self.client.post(
+            self.url, {"email": "admin@test.com", "password": "faux"},
+            headers={"x-forwarded-for": x_forwarded_for},
+        )
+
+    def test_limitation_de_debit_non_contournable_par_une_fausse_adresse(self):
+        # Le visiteur invente une adresse à chaque essai ; nginx ajoute la vraie
+        # à la fin de l'en-tête. Seule cette dernière doit compter.
+        for i in range(10):
+            r = self.essayer_depuis(f"10.0.0.{i}, 41.82.0.1")
+            self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+        r = self.essayer_depuis("10.0.0.99, 41.82.0.1")
+        self.assertEqual(r.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_limitation_de_debit_separee_par_visiteur(self):
+        for _ in range(11):
+            r = self.essayer_depuis("41.82.0.1")
+        self.assertEqual(r.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        r = self.essayer_depuis("41.82.0.2")
+        self.assertEqual(r.status_code, status.HTTP_401_UNAUTHORIZED)
+
 
 # ─── Emails ───────────────────────────────────────────────────────────────────
 
