@@ -37,6 +37,16 @@ class ProductionTests(SimpleTestCase):
         )
         self.assertEqual(resultat.returncode, 0, resultat.stdout + resultat.stderr)
 
+    def test_compteurs_de_debit_partages_entre_les_processus(self):
+        # Hors tests, le cache est dans Redis : un cache en mémoire serait
+        # propre à chaque processus de gunicorn.
+        resultat = lancer_django(
+            "shell", "-c",
+            "from django.conf import settings; print(settings.CACHES['default']['BACKEND'])",
+            DJANGO_SECRET_KEY=secrets.token_urlsafe(50),
+        )
+        self.assertIn("RedisCache", resultat.stdout, resultat.stderr)
+
     def test_demarrage_refuse_sans_cle_secrete(self):
         resultat = lancer_django("check", DJANGO_SECRET_KEY="")
         self.assertNotEqual(resultat.returncode, 0)
