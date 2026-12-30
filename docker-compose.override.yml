@@ -1,0 +1,59 @@
+# Développement local, lu automatiquement par « docker compose up » en plus
+# de docker-compose.yml. Il remet ce qui sert à travailler :
+# - runserver, qui recharge le code à chaque modification ;
+# - le code monté depuis la machine, avec le dossier media/ local ;
+# - les ports de la base (5433) et de Redis (6379), pour s'y connecter.
+#
+# Les services tournent en root comme avant : le code monté appartient à la
+# machine. « uv run » met à jour les dépendances de l'image (/opt/venv) si
+# pyproject.toml a changé depuis sa construction.
+
+x-dev: &dev
+  user: root
+  restart: "no"
+  environment:
+    PYTHON: uv run python
+
+services:
+
+  db:
+    ports:
+      - "5433:5432"
+    restart: "no"
+
+  redis:
+    ports:
+      - "6379:6379"
+    restart: "no"
+
+  backend:
+    <<: *dev
+    command: uv run python manage.py runserver 0.0.0.0:8000
+    # Ouvert sur le réseau local comme avant (tests depuis un téléphone…),
+    # à la place de 127.0.0.1 seulement en production
+    ports: !override
+      - "8000:8000"
+    volumes:
+      - ./:/app
+      - ./media:/app/media
+
+  # Build de l'application servi par nginx, sans rechargement à chaud.
+  # Pour modifier le front : « docker compose stop frontend » puis
+  # « npm run dev » dans synapse_frontend (même port 5173).
+  frontend:
+    restart: "no"
+    ports: !override
+      - "5173:80"
+
+  celery:
+    <<: *dev
+    command: uv run celery -A config worker --loglevel=info
+    volumes:
+      - ./:/app
+      - ./media:/app/media
+
+  celery-beat:
+    <<: *dev
+    command: uv run celery -A config beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    volumes:
+      - ./:/app

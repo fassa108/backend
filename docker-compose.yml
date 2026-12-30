@@ -1,0 +1,218 @@
+# Configuration de production.
+#
+# En local, « docker compose up » lit aussi docker-compose.override.yml, qui
+# repasse en mode développement (runserver, code monté, ports ouverts).
+# Sur un serveur : « docker compose -f docker-compose.yml up -d ».
+#
+# Reste à prévoir au déploiement : un serveur web devant le backend (nginx ou
+# la plateforme d'hébergement) pour le HTTPS et la taille maximale des envois.
+
+services:
+
+  # Aucun port publié : seuls les conteneurs du projet joignent la base.
+  db:
+    image: postgres:16
+
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    restart: unless-stopped
+
+
+  # File des tâches Celery. Protégée par un mot de passe : quiconque la joint
+  # peut faire exécuter des tâches au worker.
+  redis:
+    image: redis:7
+
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD manque dans le .env}"]
+
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    restart: unless-stopped
+
+
+  # Gunicorn (commande par défaut de l'image). Le port n'est ouvert que sur
+  # la machine elle-même : le serveur web placé devant s'y connecte.
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    volumes:
+      - media_data:/app/media
+
+    env_file:
+      - .env
+
+    environment:
+      RUN_MIGRATIONS: "1"
+      RUN_CREATE_SUPERUSER: "1"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+
+  celery:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    command: celery -A config worker --loglevel=info
+
+    # Les aperçus et les supports de révision lisent et écrivent les fichiers déposés
+    volumes:
+      - media_data:/app/media
+
+    env_file:
+      - .env
+
+    environment:
+      RUN_MIGRATIONS: "0"
+      RUN_CREATE_SUPERUSER: "0"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gotenberg:
+        condition: service_started
+      ia:
+        condition: service_started
+
+    # « apercus » : seul chemin vers Gotenberg ; « ia » : seul chemin vers le service IA
+    networks:
+      - default
+      - apercus
+      - ia
+
+    restart: unless-stopped
+
+
+  # Planification des tâches (CELERY_BEAT_SCHEDULE) : envoie chaque tâche
+  # au worker « celery » à l'heure prévue. Le fichier d'état reste dans le
+  # conteneur (/tmp).
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    command: celery -A config beat --loglevel=info --schedule /tmp/celerybeat-schedule
+
+    env_file:
+      - .env
+
+    environment:
+      RUN_MIGRATIONS: "0"
+      RUN_CREATE_SUPERUSER: "0"
+
+    depends_on:
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+
+  # Conversion des fichiers Office (docx, pptx) en PDF pour leur aperçu.
+  # Isolé : réseau interne sans accès à internet, joignable seulement par
+  # Celery ; aucun port publié ; pas d'accès à la base ni aux secrets.
+  # Seule la route LibreOffice est active (pas de Chromium, de webhook ni de
+  # téléchargement d'URL).
+  gotenberg:
+    image: gotenberg/gotenberg:8
+
+    command:
+      - gotenberg
+      - --chromium-disable-routes=true
+      - --webhook-disable=true
+      - --api-disable-download-from=true
+      - --api-timeout=120s
+      - --libreoffice-max-queue-size=20
+      - --libreoffice-restart-after=10
+
+    networks:
+      - apercus
+
+    restart: unless-stopped
+
+
+  # Service IA (génération de quiz), dépôt voisin eduhub_fastapi.
+  # Joignable seulement par Celery, via le réseau interne « ia » ; aucun port
+  # publié ; pas d'accès à la base ni à Redis. « ia_sortie » ne sert qu'à
+  # joindre l'API Gemini. Les appels exigent le jeton partagé (X-Service-Token).
+  ia:
+    build:
+      context: ../eduhub_fastapi
+      dockerfile: Dockerfile
+
+    env_file:
+      - ../eduhub_fastapi/.env
+
+    # Même limite de taille que Django (TAILLE_MAX_FICHIER_MO du .env du
+    # backend) : un fichier accepté au dépôt l'est aussi à la génération.
+    environment:
+      TAILLE_MAX_MO: ${TAILLE_MAX_FICHIER_MO:-10}
+
+    networks:
+      - ia
+      - ia_sortie
+
+    restart: unless-stopped
+
+
+  # Application web (dépôt voisin synapse_frontend) : build Vite servi par nginx.
+  # Port 5173, celui qu'attendent déjà CORS_ALLOWED_ORIGINS et FRONTEND_URL.
+  # VITE_API_URL est l'adresse de l'API vue par le navigateur ; elle est figée
+  # au build : après l'avoir changée, « docker compose up -d --build frontend ».
+  frontend:
+    build:
+      context: ../synapse_frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/}
+
+    ports:
+      - "127.0.0.1:5173:80"
+
+    restart: unless-stopped
+
+
+networks:
+  default:
+  apercus:
+    internal: true
+  ia:
+    internal: true
+  ia_sortie:
+
+
+volumes:
+  postgres_data:
+  # Fichiers déposés (ressources, livrables), en production
+  media_data:

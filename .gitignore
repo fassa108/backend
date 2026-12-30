@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv/
+.env
+
+# Fichiers déposés (MEDIA_ROOT) : jamais versionnés
+media/
+# Anciens emplacements, avant MEDIA_ROOT
+livrables/
+ressources/
