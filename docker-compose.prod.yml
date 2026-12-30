@@ -1,0 +1,65 @@
+# Complément de docker-compose.yml pour le serveur : HTTPS et adresses
+# publiques. Le modèle .env.production.example l'active avec COMPOSE_FILE, si
+# bien que « docker compose up -d --build » suffit sur le serveur, et que
+# docker-compose.override.yml (développement) n'y est jamais lu.
+#
+# Une seule adresse, DOMAINE (ex. eduhub.duckdns.org), sert l'application et
+# l'API. Les réglages qui en dépendent sont calculés ici : rien à recopier.
+
+x-adresses: &adresses
+  DJANGO_DEBUG: "0"
+  DJANGO_ALLOWED_HOSTS: ${DOMAINE:?DOMAINE manque dans le .env}
+  DJANGO_CSRF_TRUSTED_ORIGINS: https://${DOMAINE}
+  CORS_ALLOWED_ORIGINS: https://${DOMAINE}
+  FRONTEND_URL: https://${DOMAINE}
+  BACKEND_URL: https://${DOMAINE}
+  # Un seul serveur web devant Django : caddy
+  DJANGO_NUM_PROXIES: "1"
+
+services:
+
+  # Seul service ouvert sur internet
+  caddy:
+    image: caddy:2
+
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+
+    environment:
+      DOMAINE: ${DOMAINE}
+
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificats : à garder, Let's Encrypt limite le nombre de demandes
+      - caddy_data:/data
+      - caddy_config:/config
+
+    depends_on:
+      - backend
+      - frontend
+
+    restart: unless-stopped
+
+  backend:
+    environment:
+      <<: *adresses
+
+  # Celery écrit les liens des emails : mêmes adresses
+  celery:
+    environment:
+      <<: *adresses
+
+  celery-beat:
+    environment:
+      <<: *adresses
+
+  frontend:
+    build:
+      args:
+        VITE_API_URL: https://${DOMAINE}/api/
+
+volumes:
+  caddy_data:
+  caddy_config:
