@@ -1,0 +1,38 @@
+# Serveur web placé devant EduHub en production (service « caddy » de
+# docker-compose.prod.yml). Il obtient et renouvelle seul le certificat HTTPS,
+# renvoie le HTTP vers le HTTPS, et répartit les requêtes :
+#   /api/…  -> backend (Django)
+#   le reste -> frontend (application Vue)
+#
+# DOMAINE vient du .env. Caddy transmet à Django la vraie adresse du visiteur
+# (X-Forwarded-For) et le HTTPS (X-Forwarded-Proto), sans croire ceux que le
+# visiteur aurait envoyés lui-même : DJANGO_NUM_PROXIES reste à 1.
+
+{$DOMAINE} {
+	encode zstd gzip
+
+	# Au-dessus de TAILLE_MAX_FICHIER_MO (10 Mo par défaut) : c'est Django qui
+	# refuse un fichier trop gros, avec un message clair. Ici, on coupe
+	# seulement les envois démesurés.
+	request_body {
+		max_size 50MB
+	}
+
+	# Documentation technique de l'API : pas publique en production
+	@documentation path /api/docs /api/docs/* /api/schema /api/schema/*
+	handle @documentation {
+		respond 404
+	}
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	# L'administration Django (/admin/ côté backend) n'est pas ouverte ici :
+	# /admin/… est aussi l'espace administrateur de l'application Vue.
+	handle {
+		header Strict-Transport-Security "max-age=3600"
+		header X-Frame-Options SAMEORIGIN
+		reverse_proxy frontend:80
+	}
+}
